@@ -22,14 +22,14 @@ PREDICT_BATCH_SIZE = 10
 
 
 class TestTabPFNDefaultConfig(unittest.TestCase):
-    def test_default_config_builds_kv_cache_in_fit(self):
-        self.assertEqual(TABPFN_DEFAULT_CONFIG["fit_mode"], "fit_with_cache")
+    def test_default_config_uses_fit_preprocessors(self):
+        self.assertEqual(TABPFN_DEFAULT_CONFIG["fit_mode"], "fit_preprocessors")
 
     @unittest.skipIf(TabPFNClassifier is None, "tabpfn is not installed")
     def test_default_config_is_accepted_by_tabpfn(self):
         for cls in (TabPFNClassifier, TabPFNRegressor):
             est = cls(**TABPFN_DEFAULT_CONFIG)
-            self.assertEqual(est.get_params()["fit_mode"], "fit_with_cache")
+            self.assertEqual(est.get_params()["fit_mode"], "fit_preprocessors")
 
 
 @unittest.skipIf(TabPFNClassifier is None, "tabpfn is not installed")
@@ -104,7 +104,7 @@ class TestTabPFNKVCacheReuse(unittest.TestCase):
         return out, rows
 
     def _check(self, rdblearn_cls, tabpfn_cls, y, method):
-        cached = self._fit(rdblearn_cls, tabpfn_cls, y, fit_mode=None)
+        cached = self._fit(rdblearn_cls, tabpfn_cls, y, fit_mode="fit_with_cache")
         executor = cached.base_estimator.executor_
         self.assertTrue(getattr(executor, "kv_caches", None), f"fit did not build a KV cache ({type(executor).__name__})")
         out, rows = self._rows_seen_by_transformer(

@@ -26,6 +26,7 @@ class TestRelBenchV1Estimator(unittest.TestCase):
         rdb_cfg = est._rdb_config()
         self.assertTrue(rdb_cfg.raw_dtypes)
         self.assertFalse(rdb_cfg.temporal_diff.enabled)
+        self.assertIsNone(rdb_cfg.predict_batch_size)
 
     def test_rejects_unknown_feature_source(self):
         from rdblearn.relbench_v1 import RelBenchV1Estimator

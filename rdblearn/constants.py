@@ -3,9 +3,10 @@ TABPFN_DEFAULT_CONFIG = {
     "ignore_pretraining_limits": True,  # Allow datasets larger than 10K samples
     "device": "cuda",
     "n_preprocessing_jobs": -1,
-    # Keep the training context's key/value cache from `fit` so `predict*` calls only run the
-    # test rows; TabPFN's default "fit_preprocessors" re-encodes the training rows on every call.
-    "fit_mode": "fit_with_cache",
+    # TabPFN's own default. One predict encodes the training rows and the test rows
+    # together. "fit_with_cache" stores the training keys and values during fit and
+    # is the faster path when predict runs more than once.
+    "fit_mode": "fit_preprocessors",
 }
 
 TABICL_DEFAULT_CONFIG = {

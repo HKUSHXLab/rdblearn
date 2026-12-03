@@ -200,6 +200,9 @@ class RelBenchV1Estimator:
                 "enable_target_augmentation": True,
                 "temporal_diff": temporal,
                 "raw_dtypes": self.raw_dtypes,
+                # One predict call scores the whole table. The 5000-row default
+                # would re-encode the training rows once per batch.
+                "predict_batch_size": None,
             }
         )
 

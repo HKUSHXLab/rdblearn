@@ -1,9 +1,10 @@
 """Recency context strategies for foundation-model fits.
 
-``hard_pool``: each ensemble estimator draws ``K`` rows without replacement from
-the ``M`` most-recent training rows by cutoff time. The public hyperparameter is
-``recency_window`` (= ``M``); bag size defaults to ``K = M // 4`` and
-``n_estimators = 8``.
+The hard-pool draw is inspired by tabpfn-rel
+(https://github.com/PriorLabs/tabpfn-rel): each ensemble estimator draws ``K``
+rows without replacement from the ``M`` most-recent training rows by cutoff
+time. The public hyperparameter is ``recency_window`` (= ``M``); bag size
+defaults to ``K = M // 4`` and ``n_estimators = 8``.
 """
 from __future__ import annotations
 

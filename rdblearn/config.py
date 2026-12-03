@@ -30,8 +30,8 @@ class RDBLearnConfig(BaseModel):
     # Target History Augmentation
     enable_target_augmentation: bool = False
     
-    # Prediction Configuration
-    predict_batch_size: int = 5000
+    # Prediction Configuration. None scores the whole frame in one call.
+    predict_batch_size: Optional[int] = 5000
 
     # Point prediction requested from regressors that predict a distribution (TabPFN,
     # TabICL, Kumo-Tabular): passed as `output_type` to base estimators whose `predict`

@@ -1,4 +1,8 @@
-"""Auto hurdle regression wrapping TabPFN stages with optional hard_pool contexts."""
+"""Auto hurdle regression wrapping TabPFN stages with optional hard_pool contexts.
+
+The two-stage hurdle is inspired by tabpfn-rel
+(https://github.com/PriorLabs/tabpfn-rel).
+"""
 from __future__ import annotations
 
 from typing import Any, Callable, Optional

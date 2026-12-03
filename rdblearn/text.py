@@ -6,6 +6,10 @@
    dtype (suffixed ``__raw_text``).
 2. Asks TabPFN to expand those columns via ``inference_config={"TRANSFORM_TEXT": True}``.
 
+This anchor-text TF-IDF path is inspired by RelGT-AC
+(https://arxiv.org/pdf/2606.03040v1) and tabpfn-rel
+(https://github.com/PriorLabs/tabpfn-rel).
+
 ``text_encoder=None`` skips both steps.
 """
 from __future__ import annotations

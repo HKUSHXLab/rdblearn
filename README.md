@@ -245,7 +245,7 @@ Tabular foundation models with ready-made constructors in `rdblearn.utils`. Any 
 | [LimiX](https://github.com/limix-ldm/LimiX) | `LimiXWrapperClassifier(predictor)` / `LimiXWrapperRegressor` | — | 10 | single value | separate ([example](examples/rdblearn_limix_example.py)) |
 | [TabFM 1.0.0](https://huggingface.co/google/tabfm-1.0.0-pytorch) | `TabFMWrapperClassifier()` / `TabFMWrapperRegressor` | — | 10 | single value | separate ([example](examples/rdblearn_tabfm_example.py)) |
 
-TabPFN, Kumo-Tabular and TabICL are built with RDBLearn's defaults (`TABPFN_DEFAULT_CONFIG`, `TABICL_DEFAULT_CONFIG`, 8 estimators, KV cache on so `predict` only processes the test rows), and keyword arguments override them. When a task has more classes than a model supports, `RDBLearnClassifier` falls back to base-10-hierarchical inference.
+TabPFN, Kumo-Tabular and TabICL are built with RDBLearn's defaults (`TABPFN_DEFAULT_CONFIG`, `TABICL_DEFAULT_CONFIG`, 8 estimators). TabPFN uses `fit_mode="fit_preprocessors"`, so one `predict` encodes the training rows and the test rows together. TabICL keeps its KV cache on. Keyword arguments override these defaults. When a task has more classes than a model supports, `RDBLearnClassifier` falls back to base-10-hierarchical inference.
 
 ### `TaskMetadata`
 Data structure containing task-specific information.
