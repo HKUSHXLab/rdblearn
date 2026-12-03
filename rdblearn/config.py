@@ -16,7 +16,7 @@ class RDBLearnConfig(BaseModel):
     Configuration for RDBLearnEstimator.
     """
     # DFS Configuration (passed to fastdfs)
-    # If None, defaults to: {"max_depth": 2, "agg_primitives": ["max", "min", "mean", "count", "mode", "std", "num_unique"], "engine": "dfs2sql"}
+    # If None, defaults to: {"max_depth": 2, "agg_primitives": ["max", "min", "mean", "std", "count", "mode"], "engine": "dfs2sql"}
     dfs: Optional[DFSConfig] = None
     
     # Preprocessing Configuration (passed to AutoGluon feature generator)
@@ -43,6 +43,10 @@ class RDBLearnConfig(BaseModel):
 
     # Label-encode schema category columns (and object/category task columns) to float before DFS.
     encode_categorical_as_float: bool = False
+
+    # Skip the integer label encoder and AutoGluon so object and category columns
+    # reach TabPFN with their original dtypes. The RelBench v1 recipe turns this on.
+    raw_dtypes: bool = False
 
     class Config:
         arbitrary_types_allowed = True

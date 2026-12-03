@@ -1,5 +1,6 @@
 """Tests for hub / period / text_encoder / hard_pool wiring on StandardPipeline."""
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -165,6 +166,39 @@ class TestPipelineExtras(unittest.TestCase):
         self.assertEqual(recorded["kwargs"]["n_estimators"], 8)
         self.assertIn("SUBSAMPLE_SAMPLES", recorded["kwargs"]["inference_config"])
         self.assertLessEqual(recorded["n_fit"], 20)
+        pipe.score(test)
+
+    def test_named_model_hard_pool_keeps_transform_text(self):
+        rdb, train, val, test = make_shop()
+        recorded = {}
+
+        class RecordingClassifier(FirstFeatureClassifier):
+            def __init__(self, **kwargs):
+                recorded["kwargs"] = kwargs
+
+            def fit(self, X, y):
+                return super().fit(X, y)
+
+        def fake_make(**kwargs):
+            return RecordingClassifier(**kwargs)
+
+        pipe = StandardPipeline(
+            "classification",
+            hops=(2,),
+            models=("tabpfn-v3.5",),
+            text_encoder="tfidf",
+            context_strategy="hard_pool",
+            recency_window=20,
+            seed=0,
+        )
+        with mock.patch.dict(
+            "rdblearn.pipeline.TFM_FACTORIES",
+            {"tabpfn-v3.5": (fake_make, fake_make)},
+        ):
+            pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+        ic = recorded["kwargs"]["inference_config"]
+        self.assertTrue(ic["TRANSFORM_TEXT"])
+        self.assertIn("SUBSAMPLE_SAMPLES", ic)
         pipe.score(test)
 
 

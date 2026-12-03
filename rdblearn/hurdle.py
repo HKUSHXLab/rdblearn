@@ -37,7 +37,7 @@ class _StageEstimator(BaseEstimator):
         overrides = dict(self.model_params)
         X_fit, y_fit = X, y_arr
         if self.context_strategy == "hard_pool":
-            from .context import prepare_hard_pool_fit
+            from .context import merge_estimator_kwargs, prepare_hard_pool_fit
 
             if self.context_time is None:
                 raise ValueError("hard_pool hurdle stage requires context_time")
@@ -57,9 +57,7 @@ class _StageEstimator(BaseEstimator):
                 seed=self.seed,
             )
             y_fit = y_s.to_numpy()
-            ic = dict(overrides.get("inference_config") or {})
-            ic.update(pool_overrides.get("inference_config") or {})
-            overrides = {**overrides, **pool_overrides, "inference_config": ic}
+            overrides = merge_estimator_kwargs(overrides, pool_overrides)
 
         self.estimator_ = self.make(**overrides)
         self.estimator_.fit(X_fit, y_fit)

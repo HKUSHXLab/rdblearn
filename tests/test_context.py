@@ -6,8 +6,10 @@ import pandas as pd
 from rdblearn.context import (
     hard_pool_sizes,
     hard_pool_subsample_indices,
+    merge_estimator_kwargs,
     prepare_hard_pool_fit,
 )
+from rdblearn.text import merge_transform_text
 
 
 class TestHardPool(unittest.TestCase):
@@ -50,6 +52,26 @@ class TestHardPool(unittest.TestCase):
         for bag in bags:
             self.assertEqual(len(bag), 3)
             self.assertTrue(max(bag) < len(X2))
+
+    def test_merge_estimator_kwargs_keeps_transform_text(self):
+        # The classification bug: shallow {**params, **hard_pool} dropped TRANSFORM_TEXT.
+        params = merge_transform_text({})
+        self.assertTrue(params["inference_config"]["TRANSFORM_TEXT"])
+        n = 30
+        _, _, pool = prepare_hard_pool_fit(
+            pd.DataFrame({"a": np.arange(n, dtype=float)}),
+            pd.Series(np.arange(n)),
+            np.arange(n),
+            recency_window=12,
+            n_estimators=4,
+            seed=1,
+        )
+        broken = {**params, **pool}
+        self.assertNotIn("TRANSFORM_TEXT", broken["inference_config"])
+        fixed = merge_estimator_kwargs(params, pool)
+        self.assertTrue(fixed["inference_config"]["TRANSFORM_TEXT"])
+        self.assertIn("SUBSAMPLE_SAMPLES", fixed["inference_config"])
+        self.assertEqual(fixed["n_estimators"], 4)
 
 
 if __name__ == "__main__":

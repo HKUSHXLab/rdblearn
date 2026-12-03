@@ -1,3 +1,4 @@
+import os
 import unittest
 import sys
 import pandas as pd
@@ -153,6 +154,32 @@ class TestTemporalDiffTransformer(unittest.TestCase):
         self.assertIn('tx_epochtime_max', res.columns)
         self.assertIn('regular_col', res.columns)
 
+    def test_skips_already_differenced_epochtime_cols(self):
+        """Collector emits *_epochtime_diff; those must not become *_diff_diff."""
+        config = TemporalDiffConfig(enabled=True)
+        transformer = TemporalDiffTransformer(config, cutoff_time_col="timestamp")
+        t0 = pd.Timestamp("2023-01-01")
+        cutoff = pd.Timestamp("2023-01-03")
+        df = pd.DataFrame({
+            "timestamp": [cutoff, cutoff],
+            "tx_epochtime_max": [t0.value, t0.value],
+            "d2_AdsInfo_MAX_SearchDate_epochtime_diff": [1.0e18, 1.1e18],
+        })
+        transformer.fit(df)
+        self.assertIn("tx_epochtime_max", transformer.timestamp_columns_)
+        self.assertNotIn(
+            "d2_AdsInfo_MAX_SearchDate_epochtime_diff",
+            transformer.timestamp_columns_,
+        )
+        result = transformer.transform(df)
+        self.assertIn("tx_epochtime_max_diff", result.columns)
+        self.assertIn("d2_AdsInfo_MAX_SearchDate_epochtime_diff", result.columns)
+        self.assertFalse(any(c.endswith("_diff_diff") for c in result.columns))
+        np.testing.assert_array_almost_equal(
+            result["d2_AdsInfo_MAX_SearchDate_epochtime_diff"].values,
+            [1.0e18, 1.1e18],
+        )
+
 
 class TestSafeLabelEncoderTransformer(unittest.TestCase):
     def test_encodes_and_handles_unseen(self):
@@ -239,6 +266,37 @@ class TestAutoGluonKeepsAllColumns(unittest.TestCase):
         pp = TabularPreprocessor(temporal_diff_config=TemporalDiffConfig(enabled=False))
         out = pp.fit(df).transform(df)
         self.assertEqual(sorted(out.columns), sorted(df.columns))
+
+
+class TestRawDtypes(unittest.TestCase):
+    def test_object_column_stays_object(self):
+        df = pd.DataFrame({"n": [1.0, 2.0, 3.0], "city": ["a", "b", "a"]})
+        with patch.dict(os.environ, {"RDBLEARN_RAW_DTYPES": "1"}):
+            out = TabularPreprocessor(
+                temporal_diff_config=TemporalDiffConfig(enabled=False)
+            ).fit(df).transform(df)
+        self.assertTrue(pd.api.types.is_object_dtype(out["city"]))
+        self.assertEqual(list(out["city"]), ["a", "b", "a"])
+        self.assertTrue(pd.api.types.is_float_dtype(out["n"]))
+
+    def test_raw_dtypes_argument_keeps_object(self):
+        df = pd.DataFrame({"n": [1.0, 2.0, 3.0], "city": ["a", "b", "a"]})
+        with patch.dict(os.environ, {"RDBLEARN_RAW_DTYPES": ""}):
+            out = TabularPreprocessor(
+                temporal_diff_config=TemporalDiffConfig(enabled=False),
+                raw_dtypes=True,
+            ).fit(df).transform(df)
+        self.assertTrue(pd.api.types.is_object_dtype(out["city"]))
+        self.assertEqual(list(out["city"]), ["a", "b", "a"])
+
+    def test_default_encodes_object_as_int(self):
+        df = pd.DataFrame({"n": [1.0, 2.0, 3.0], "city": ["a", "b", "a"]})
+        with patch.dict(os.environ, {"RDBLEARN_RAW_DTYPES": ""}):
+            out = TabularPreprocessor(
+                temporal_diff_config=TemporalDiffConfig(enabled=False)
+            ).fit(df).transform(df)
+        self.assertTrue(pd.api.types.is_integer_dtype(out["city"]))
+
 
 if __name__ == '__main__':
     unittest.main()

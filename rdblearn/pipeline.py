@@ -24,7 +24,7 @@ from sklearn import metrics as skm
 
 from .config import RDBLearnConfig, TemporalDiffConfig
 from .constants import RDBLEARN_DEFAULT_CONFIG
-from .context import prepare_hard_pool_fit
+from .context import merge_estimator_kwargs, prepare_hard_pool_fit
 from .featurizer import RDBFeaturizer
 from .modeling import FittedModel
 from .preprocessing import TabularPreprocessor
@@ -148,7 +148,7 @@ class StandardPipeline:
             make = TFM_FACTORIES[name][0 if self.task_type == "classification" else 1]
 
             def _factory(make=make, params=params, **extra):
-                return make(**{**params, **extra})
+                return make(**merge_estimator_kwargs(params, extra))
 
             factories[name] = _factory
         return factories

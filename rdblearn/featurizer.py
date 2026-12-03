@@ -158,6 +158,7 @@ class RDBFeaturizer:
             ag_config=self.config.ag_config,
             temporal_diff_config=self.config.temporal_diff,
             cutoff_time=self.cutoff_time_column_,
+            raw_dtypes=self.config.raw_dtypes,
         )
         return self.preprocessor_.fit(X_dfs).transform(X_dfs)
 

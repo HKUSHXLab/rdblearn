@@ -49,6 +49,24 @@ def hard_pool_sizes(recency_window: int) -> tuple[int, int]:
     return m // 4, m
 
 
+def merge_estimator_kwargs(
+    base: dict[str, Any], overrides: dict[str, Any]
+) -> dict[str, Any]:
+    """Shallow-merge constructor kwargs, merging ``inference_config`` key-by-key.
+
+    Hard-pool overrides replace the whole ``inference_config`` if callers use
+    ``{**base, **overrides}``. That drops flags such as ``TRANSFORM_TEXT`` that
+    live in the base dict. Merge the nested config so subsample indices and
+    text expansion can coexist.
+    """
+    out = {**base, **overrides}
+    ic = dict(base.get("inference_config") or {})
+    ic.update(overrides.get("inference_config") or {})
+    if ic or "inference_config" in base or "inference_config" in overrides:
+        out["inference_config"] = ic
+    return out
+
+
 def prepare_hard_pool_fit(
     X: pd.DataFrame,
     y: pd.Series | np.ndarray,
@@ -62,7 +80,8 @@ def prepare_hard_pool_fit(
 
     Overrides always include ``n_estimators`` and
     ``inference_config["SUBSAMPLE_SAMPLES"]`` (either ``K`` or per-estimator
-    index lists remapped into the union).
+    index lists remapped into the union). Callers that already set other
+    ``inference_config`` keys must merge with :func:`merge_estimator_kwargs`.
     """
     if context_time is None:
         raise ValueError("hard_pool requires per-row context_time (cutoff timestamps)")

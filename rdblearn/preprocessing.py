@@ -1,4 +1,5 @@
 from typing import Optional, Dict, Any, List
+import os
 import pandas as pd
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
@@ -46,11 +47,26 @@ class TemporalDiffTransformer(BaseEstimator, TransformerMixin):
         sanitized = sanitized.strip('_')
         return sanitized
 
+    @staticmethod
+    def _is_raw_epochtime_col(col: str) -> bool:
+        """True for raw epoch timestamps, false for already-differenced columns.
+
+        The relational collector emits ``*_epochtime_diff``. Matching those with
+        ``'_epochtime' in col`` would diff them again into garbage
+        ``*_epochtime_diff_diff`` columns (cutoff_ns minus a diff).
+        """
+        if "_epochtime" not in col:
+            return False
+        # Collector (and this transform's own outputs) end with _diff.
+        if col.endswith("_diff"):
+            return False
+        return True
+
     def fit(self, X: pd.DataFrame, y=None):
-        # Find all epochtime columns
+        # Find raw epochtime columns (skip already-differenced *_epochtime_diff).
         all_epochtime_cols = [
             col for col in X.columns
-            if '_epochtime' in col and col not in self.config.exclude_columns
+            if self._is_raw_epochtime_col(col) and col not in self.config.exclude_columns
         ]
         
         # Drop epochtime columns containing 'std' — std of timestamps is meaningless.
@@ -183,11 +199,13 @@ class TabularPreprocessor(BaseEstimator, TransformerMixin):
         self, 
         ag_config: Optional[Dict[str, Any]] = None,
         temporal_diff_config: Optional[TemporalDiffConfig] = None,
-        cutoff_time: Optional[str] = None
+        cutoff_time: Optional[str] = None,
+        raw_dtypes: bool = False,
     ):
         self.ag_config = ag_config
         self.temporal_diff_config = temporal_diff_config
         self.cutoff_time = cutoff_time
+        self.raw_dtypes = bool(raw_dtypes)
         self.pipeline = None
         self.is_fitted_ = False
 
@@ -206,11 +224,16 @@ class TabularPreprocessor(BaseEstimator, TransformerMixin):
                 cutoff_time_col=self.cutoff_time
             )))
         
-        # 3. Categorical Encoding
-        steps.append(('label_encoder', SafeLabelEncoderTransformer()))
-
-        # 4. AutoGluon Features
-        steps.append(('autogluon', AutoGluonTransformer(ag_config=self.ag_config)))
+        # Raw dtypes leave object/category columns untouched so TabPFN sees those
+        # dtypes. The label encoder would turn them into integers, and AutoGluon
+        # would then recast the strings as pandas categoricals.
+        # RDBLEARN_RAW_DTYPES=1 is the same switch for callers that do not pass it.
+        raw = self.raw_dtypes or os.environ.get("RDBLEARN_RAW_DTYPES", "") == "1"
+        if raw:
+            logger.info("preprocessor: raw dtypes, skipping label encoder and autogluon")
+        else:
+            steps.append(('label_encoder', SafeLabelEncoderTransformer()))
+            steps.append(('autogluon', AutoGluonTransformer(ag_config=self.ag_config)))
 
         self.pipeline = Pipeline(steps)
         logger.debug(f"Preprocessor pipeline: {self.pipeline}")
