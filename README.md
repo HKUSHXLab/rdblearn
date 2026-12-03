@@ -240,8 +240,8 @@ Tabular foundation models with ready-made constructors in `rdblearn.utils`. Any 
 | Model | Constructor (`rdblearn.utils`) | `StandardPipeline` name | Classes | Regression output | Install |
 | --- | --- | --- | --- | --- | --- |
 | [TabPFN](https://github.com/PriorLabs/TabPFN) v2, v2.5, v2.6, v3, v3.5, v3.5-fast | `make_tabpfn_classifier(version="v3.5")` / `make_tabpfn_regressor` | `tabpfn-v3.5`, `tabpfn-v3.5-fast` | 10 (v2.x), 160 (v3.5) | median (default) or mean | included |
-| [Kumo-Tabular](https://huggingface.co/nvidia/Kumo-Tabular) small / medium / large | `KumoTabularWrapperClassifier(size="medium")` / `KumoTabularWrapperRegressor` | `kumo-tabular-small`, `kumo-tabular-medium`, `kumo-tabular-large` | any | median (default) or mean | included |
-| [TabICL](https://github.com/soda-inria/tabicl) v2 | `make_tabicl_classifier()` / `make_tabicl_regressor` | `tabicl-v2` | any | median (default) or mean | included |
+| [Kumo-Tabular](https://huggingface.co/nvidia/Kumo-Tabular) small / medium / large | `KumoTabularWrapperClassifier(size="medium")` / `KumoTabularWrapperRegressor` | `kumo-tabular-small`, `kumo-tabular-medium`, `kumo-tabular-large` | any | median (default) or mean | separate (`structured-data-models`) |
+| [TabICL](https://github.com/soda-inria/tabicl) v2 | `make_tabicl_classifier()` / `make_tabicl_regressor` | `tabicl-v2` | any | median (default) or mean | separate (`tabicl`) |
 | [LimiX](https://github.com/limix-ldm/LimiX) | `LimiXWrapperClassifier(predictor)` / `LimiXWrapperRegressor` | — | 10 | single value | separate ([example](examples/rdblearn_limix_example.py)) |
 | [TabFM 1.0.0](https://huggingface.co/google/tabfm-1.0.0-pytorch) | `TabFMWrapperClassifier()` / `TabFMWrapperRegressor` | — | 10 | single value | separate ([example](examples/rdblearn_tabfm_example.py)) |
 

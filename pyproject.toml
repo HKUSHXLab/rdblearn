@@ -52,8 +52,6 @@ dependencies = [
     "hyperopt",
     "autogluon.tabular>=1.5.0",
     "tabpfn>=9.0.0",
-    "tabicl>=2.1.0",
-    "structured-data-models>=0.2.1",
     "relbench==2.1.2",
     "wandb>=0.24.0",
     "fastdfs @ git+https://github.com/HKUSHXLab/fastdfs.git@hopkeeper",
