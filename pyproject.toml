@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rdblearn"
-version = "0.1.2"
+version = "0.1.3a1"
 description = "Relational Database Learning with Foundation Models"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -31,9 +31,7 @@ requires-python = ">=3.12,<3.13"
 
 # Core dependencies
 dependencies = [
-    "torch==2.7.1",
-    "torchvision==0.22.1",
-    "torchaudio==2.7.1",
+    "torch>=2.7.1",
     "pandas",
     "pyarrow",
     "pydantic",
@@ -47,15 +45,12 @@ dependencies = [
     "scipy",
     "tqdm",
     "typing_extensions",
-    "xgboost",
     "kditransform",
-    "hyperopt",
     "autogluon.tabular>=1.5.0",
     "tabpfn>=9.0.0",
     "relbench==2.1.2",
-    "wandb>=0.24.0",
-    "fastdfs @ git+https://github.com/HKUSHXLab/fastdfs.git@hopkeeper",
-    "hopkeeper @ git+https://github.com/HKUSHXLab/HopKeeper.git",
+    "fastdfs==1.3.1a1",
+    "hopkeeper==0.1.0",
 ]
 
 [project.optional-dependencies]
