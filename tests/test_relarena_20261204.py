@@ -139,8 +139,6 @@ def test_fit_passes_the_hopkeeper_recipe_and_caches_the_matrix(
     model.fit(task, db, train, None, seed=7, time_limit=30)
     assert model.estimator_.kwargs["raw_dtypes"] is True
     assert model.estimator_.kwargs["feature_source"] == "collector"
-    assert model.estimator_.kwargs["hub"] is False
-    assert model.estimator_.kwargs["period"] is False
     assert model.estimator_.kwargs["cache_max_depth"] == 4
     assert model.estimator_.kwargs["model_params"]["fit_mode"] == "fit_preprocessors"
     assert type(model.estimator_) is FakeEst

@@ -97,12 +97,6 @@ def _task_type_name(task: EntityTask) -> str:
     raise ValueError(f"Unsupported task type: {task.task_type}")
 
 
-def _resolve_task_id(identity: Any) -> str | None:
-    if identity is None or not identity.dataset or not identity.task:
-        return None
-    return f"relbench::{identity.dataset}::{identity.task}"
-
-
 @register_model(search_space=RDBLEARN_HOPKEEPER_SPACE)
 class RDBLearnHopkeeperModel(RelArenaModel):
     """HopKeeper features from the RDBLearn hopkeeper branch.
@@ -137,7 +131,6 @@ class RDBLearnHopkeeperModel(RelArenaModel):
         self._depth = depth
         self._history_table = train_table
         task_type = _task_type_name(task)
-        task_id = _resolve_task_id(self.run_identity)
         train_df = api.label_frame(train_table.df, task.entity_col)
         fit_mode, predict_batch = prediction_settings(self.config)
         estimator_cls = api.RelBenchV1Estimator
@@ -153,9 +146,6 @@ class RDBLearnHopkeeperModel(RelArenaModel):
             task_type,
             max_depth=depth,
             model=api.DEFAULT_MODEL,
-            hub=False,
-            period=False,
-            task_id=task_id,
             text_encoder="tfidf",
             context_strategy="hard_pool",
             recency_window=api.DEFAULT_RECENCY_WINDOW,
@@ -173,7 +163,6 @@ class RDBLearnHopkeeperModel(RelArenaModel):
             api.database_to_rdb(db, name="rdblearn-2026-12-04"),
             api.key_mappings_for_task(task, db),
             task.time_col,
-            task_id=task_id,
             db=db,
             train_key=id(train_table),
             task=task,

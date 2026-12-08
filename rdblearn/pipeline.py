@@ -3,12 +3,11 @@
 1. Run DFS once at the deepest hop (``max(hops)``) on train and validation, with
    target-history augmentation and temporal-difference features on. The fastdfs
    session belongs to that featurizer, not to a model.
-2. Optionally append hub-completion and multi-period SQL features.
-3. Sweep every (hop, foundation model) pair on validation. A hop-``h`` candidate uses
+2. Sweep every (hop, foundation model) pair on validation. A hop-``h`` candidate uses
    exactly the columns a DFS with ``max_depth=h`` would produce, taken from the deep DFS,
-   plus any hub/period/text columns. Models are fit on the preprocessed frame directly
+   plus any text columns. Models are fit on the preprocessed frame directly
    (optional hard_pool context / auto hurdle).
-4. Refit the best pair on train + validation.
+3. Refit the best pair on train + validation.
 """
 from __future__ import annotations
 
@@ -68,7 +67,6 @@ class StandardPipeline:
 
     Extra feature / model knobs (RelBench v1 recipe):
 
-    - ``hub`` / ``period``: post-DFS peer completion and multi-period SQL features.
     - ``text_encoder``: ``None`` or ``"tfidf"`` (TabPFN ``TRANSFORM_TEXT``, no custom TF-IDF).
     - ``context_strategy``: ``None``/``"random"`` or ``"hard_pool"`` with ``recency_window``.
     - ``hurdle``: ``None`` or ``"auto"`` (regression only).
@@ -84,10 +82,6 @@ class StandardPipeline:
         model_params: Optional[Dict[str, Any]] = None,
         regression_output_type: Optional[str] = None,
         *,
-        hub: bool = False,
-        period: bool = False,
-        task_id: Optional[str] = None,
-        max_peer_features: int = 256,
         text_encoder: Optional[str] = None,
         context_strategy: Optional[str] = None,
         recency_window: int = 800_000,
@@ -118,10 +112,6 @@ class StandardPipeline:
             raise ValueError(f"Unknown metric {self.metric!r}; expected one of {sorted(METRICS)}")
         self.config = config
         self.model_params = model_params or {}
-        self.hub = bool(hub)
-        self.period = bool(period)
-        self.task_id = task_id
-        self.max_peer_features = int(max_peer_features)
         self.text_encoder = text_encoder
         self.context_strategy = context_strategy
         self.recency_window = int(recency_window)
@@ -166,43 +156,6 @@ class StandardPipeline:
         fn, _ = METRICS[self.metric]
         return float(fn(np.asarray(y), predictions, getattr(model, "classes_", None)))
 
-    def _append_hub(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        if not self.hub:
-            return feats
-        from .hub_completion import append_hub_completion
-
-        out = append_hub_completion(
-            feats,
-            X,
-            self.cutoff_time_column_,
-            rdb=self.rdb_,
-            key_mappings=self.key_mappings_,
-            max_peer_features=self.max_peer_features,
-        )
-        logger.info("hub: cols {} -> {}", feats.shape[1], out.shape[1])
-        return out
-
-    def _append_period(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        if not self.period:
-            return feats
-        if not self.task_id:
-            logger.warning("period=True but task_id is missing; skipping period features")
-            return feats
-        from .sql_extra_features import append_sql_features_for_task
-
-        try:
-            out = append_sql_features_for_task(
-                feats, X, self.task_id, cutoff_time_column=self.cutoff_time_column_
-            )
-        except Exception as e:
-            logger.warning("period: SKIP {}: {}", self.task_id, e)
-            return feats
-        logger.info("period: cols {} -> {}", feats.shape[1], out.shape[1])
-        return out
-
-    def _append_extras(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        return self._append_period(self._append_hub(feats, X), X)
-
     def _attach_text(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
         if self.text_encoder != "tfidf" or self.text_encoder_ is None:
             return feats
@@ -210,7 +163,6 @@ class StandardPipeline:
 
     def _transformed(self, X: pd.DataFrame) -> pd.DataFrame:
         X_dfs = self.featurizer_.features_for_prediction(X, None, self.featurizer_.compute)
-        X_dfs = self._append_extras(X_dfs, X)
         # Preprocessor was fit without __raw_text columns; keep that split here.
         wanted = [c for c in self.refit_feature_columns_ if not str(c).endswith("__raw_text")]
         cols = [c for c in wanted if c in X_dfs.columns]
@@ -327,12 +279,8 @@ class StandardPipeline:
         rdb: RDB,
         key_mappings: Dict[str, str],
         cutoff_time_column: Optional[str] = None,
-        *,
-        task_id: Optional[str] = None,
     ):
         """Run the sweep and the refit. One call is the supported use."""
-        if task_id is not None:
-            self.task_id = task_id
         factories = self._model_factories()
         max_hop = max(self.hops)
         self.target_col_ = target_col
@@ -366,9 +314,6 @@ class StandardPipeline:
             hop_dfs_columns[hop] = base_columns + [
                 c for c in D_train.columns if c in planned & computed
             ]
-
-        D_train = self._append_extras(D_train, X_train)
-        D_val = self._append_extras(D_val, X_val)
 
         self.text_encoder_ = None
         if self.text_encoder == "tfidf":
@@ -481,7 +426,7 @@ class StandardPipeline:
                     train_val.drop(columns=[target_col]), train_val[target_col],
                     rdb, key_mappings, cutoff_time_column,
                 )
-                D = self._append_extras(featurizer.compute(X), X)
+                D = featurizer.compute(X)
                 if self.text_encoder == "tfidf":
                     self.text_encoder_ = AnchorTextEncoder().fit(rdb, X, key_mappings)
                     D = self._attach_text(D, X)

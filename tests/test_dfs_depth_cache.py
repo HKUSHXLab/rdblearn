@@ -92,8 +92,6 @@ class TestDFSDepthCache(unittest.TestCase):
                 max_depth=d,
                 cache_max_depth=DFS_CACHE_MAX_DEPTH,
                 model="tabpfn-v3.5",
-                hub=False,
-                period=False,
                 text_encoder=None,
                 context_strategy=None,
                 hurdle=None,
@@ -178,8 +176,6 @@ class TestDFSDepthCache(unittest.TestCase):
                 est = RelBenchV1Estimator(
                     "classification",
                     max_depth=2,
-                    hub=False,
-                    period=False,
                     text_encoder=None,
                     context_strategy=None,
                     hurdle=None,

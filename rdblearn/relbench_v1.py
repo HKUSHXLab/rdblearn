@@ -112,10 +112,6 @@ class RelBenchV1Estimator:
         *,
         max_depth: int = 4,
         model: str = DEFAULT_MODEL,
-        hub: bool = True,
-        period: bool = True,
-        task_id: Optional[str] = None,
-        max_peer_features: int = 256,
         text_encoder: Optional[str] = "tfidf",
         context_strategy: Optional[str] = "hard_pool",
         recency_window: int = DEFAULT_RECENCY_WINDOW,
@@ -153,10 +149,6 @@ class RelBenchV1Estimator:
         self.max_depth = int(max_depth)
         self.cache_max_depth = int(cache_max_depth)
         self.model_name = model
-        self.hub = bool(hub)
-        self.period = bool(period)
-        self.task_id = task_id
-        self.max_peer_features = int(max_peer_features)
         self.text_encoder = text_encoder
         self.context_strategy = context_strategy
         self.recency_window = int(recency_window)
@@ -212,43 +204,6 @@ class RelBenchV1Estimator:
             params = merge_transform_text(params)
         return params
 
-    def _append_hub(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        if not self.hub:
-            return feats
-        from .hub_completion import append_hub_completion
-
-        out = append_hub_completion(
-            feats,
-            X,
-            self.cutoff_time_column_,
-            rdb=self.rdb_,
-            key_mappings=self.key_mappings_,
-            max_peer_features=self.max_peer_features,
-        )
-        logger.info("hub: cols {} -> {}", feats.shape[1], out.shape[1])
-        return out
-
-    def _append_period(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        if not self.period:
-            return feats
-        if not self.task_id:
-            logger.warning("period=True but task_id is missing; skipping period features")
-            return feats
-        from .sql_extra_features import append_sql_features_for_task
-
-        try:
-            out = append_sql_features_for_task(
-                feats, X, self.task_id, cutoff_time_column=self.cutoff_time_column_
-            )
-        except Exception as e:
-            logger.warning("period: SKIP {}: {}", self.task_id, e)
-            return feats
-        logger.info("period: cols {} -> {}", feats.shape[1], out.shape[1])
-        return out
-
-    def _append_extras(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
-        return self._append_period(self._append_hub(feats, X), X)
-
     def _attach_text(self, feats: pd.DataFrame, X: pd.DataFrame) -> pd.DataFrame:
         if self.text_encoder != "tfidf" or self.bundle_.text_encoder is None:
             return feats
@@ -301,13 +256,10 @@ class RelBenchV1Estimator:
         key_mappings: Dict[str, str],
         cutoff_time_column: Optional[str] = None,
         *,
-        task_id: Optional[str] = None,
         db: Any = None,
         train_key: Any = None,
         task: Any = None,
     ) -> "RelBenchV1Estimator":
-        if task_id is not None:
-            self.task_id = task_id
         self.target_col_ = target_col
         self.rdb_ = rdb
         self.key_mappings_ = key_mappings
@@ -335,12 +287,7 @@ class RelBenchV1Estimator:
             key_mappings=key_mappings,
             cutoff_time_column=cutoff_time_column,
             task_type=self.task_type,
-            hub=self.hub,
-            period=self.period,
-            task_id=self.task_id,
-            max_peer_features=self.max_peer_features,
             text_encoder=self.text_encoder,
-            append_extras=self._append_extras,
             cache_max_depth=self.cache_max_depth,
             config=self._config_for_dfs(len(train_df)),
             train_key=train_key,
@@ -476,7 +423,6 @@ class RelBenchV1Estimator:
         else:
             X_dfs = self.bundle_.features_for_prediction(
                 X,
-                append_extras=self._append_extras,
                 attach_text=self._attach_text,
             )
         wanted = [c for c in self.feature_columns_ if not str(c).endswith("__raw_text")]

@@ -28,7 +28,7 @@ DFS_CACHE_MAX_DEPTH = 4
 
 @dataclass
 class TrainDFSBundle:
-    """Cached deep DFS (+ hub/period/text) for one train table under one db."""
+    """Cached deep DFS (+ text) for one train table under one db."""
 
     featurizer: RDBFeaturizer
     rdb: RDB
@@ -41,14 +41,13 @@ class TrainDFSBundle:
     text_encoder: Optional[AnchorTextEncoder]
     pred_matrices: Dict[int, pd.DataFrame] = field(default_factory=dict)
 
-    def features_for_prediction(self, X: pd.DataFrame, *, append_extras, attach_text) -> pd.DataFrame:
+    def features_for_prediction(self, X: pd.DataFrame, *, attach_text) -> pd.DataFrame:
         """Full max-depth features for ``X``, memoized by frame identity."""
         key = id(X)
         if key not in self.pred_matrices:
             X_dfs = self.featurizer.features_for_prediction(
                 X, None, self.featurizer.compute
             )
-            X_dfs = append_extras(X_dfs, X)
             X_dfs = attach_text(X_dfs, X)
             self.pred_matrices[key] = X_dfs
         return self.pred_matrices[key]
@@ -93,12 +92,7 @@ class DFSDepthCache:
         key_mappings: Dict[str, str],
         cutoff_time_column: Optional[str],
         task_type: str,
-        hub: bool,
-        period: bool,
-        task_id: Optional[str],
-        max_peer_features: int,
         text_encoder: Optional[str],
-        append_extras,
         cache_max_depth: int = DFS_CACHE_MAX_DEPTH,
         config: Optional[RDBLearnConfig] = None,
         train_key: Any = None,
@@ -121,9 +115,6 @@ class DFSDepthCache:
             train_key,
             target_col,
             cache_max_depth,
-            hub,
-            period,
-            task_id,
             text_encoder,
             tuple(sorted(key_mappings.items())),
             cutoff_time_column,
@@ -163,8 +154,6 @@ class DFSDepthCache:
             cutoff_time_column,
         )
         D_train = featurizer.compute(X_train)
-        # Extras on the full deep matrix; hop slices keep them (StandardPipeline).
-        D_train = append_extras(D_train, X_train)
 
         text_enc = None
         if text_encoder == "tfidf":

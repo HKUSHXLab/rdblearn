@@ -1,4 +1,4 @@
-"""Tests for hub / period / text_encoder / hard_pool wiring on StandardPipeline."""
+"""Tests for text_encoder / hard_pool wiring on StandardPipeline."""
 import unittest
 from unittest import mock
 
@@ -101,33 +101,6 @@ class TestPipelineExtras(unittest.TestCase):
             StandardPipeline("classification", context_strategy="soft_pool")
         with self.assertRaises(ValueError):
             StandardPipeline("classification", hurdle="always")
-
-    def test_hub_adds_peer_columns(self):
-        rdb, train, val, test = make_shop()
-        pipe = StandardPipeline(
-            "classification",
-            hops=(2,),
-            models={"m": lambda: FirstFeatureClassifier()},
-            hub=True,
-            period=False,
-        )
-        pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
-        self.assertTrue(any(str(c).startswith("MEAN(") for c in pipe.extra_columns_))
-        score = pipe.score(test)
-        self.assertTrue(0.0 <= score <= 1.0)
-
-    def test_period_without_task_id_is_skipped(self):
-        rdb, train, val, test = make_shop()
-        pipe = StandardPipeline(
-            "classification",
-            hops=(2,),
-            models={"m": lambda: FirstFeatureClassifier()},
-            period=True,
-            task_id=None,
-        )
-        pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
-        self.assertFalse(any(str(c).startswith("sql__") for c in pipe.extra_columns_))
-        pipe.score(test)
 
     def test_text_encoder_adds_raw_text_and_sets_transform_flag(self):
         rdb, train, val, test = make_shop()
