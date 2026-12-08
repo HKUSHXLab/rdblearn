@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rdblearn"
-version = "2026.12.4a1"
+version = "2026.12.4a2"
 description = "Relational Database Learning with Foundation Models"
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     {name = "HKU Shanghai X-Lab"}
 ]
@@ -48,7 +49,7 @@ dependencies = [
     "kditransform",
     "tabpfn>=9.0.0",
     "relbench==2.1.2",
-    "fastdfs==2026.12.4a1",
+    "fastdfs==2026.12.4a2",
     "hopkeeper==0.1.0",
 ]
 
