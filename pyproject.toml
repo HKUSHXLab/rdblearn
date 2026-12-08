@@ -77,10 +77,6 @@ dev = [
     "mypy>=1.0.0",
 ]
 
-[project.entry-points."relarena.models"]
-rdblearn_relbench_v1 = "rdblearn.relarena_model"
-
-
 [project.urls]
 Homepage = "https://github.com/HKUSHXLab/rdblearn"
 Repository = "https://github.com/HKUSHXLab/rdblearn"
