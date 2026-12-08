@@ -21,13 +21,13 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.11,<3.13"
 
 # Core dependencies
 dependencies = [
@@ -46,7 +46,6 @@ dependencies = [
     "tqdm",
     "typing_extensions",
     "kditransform",
-    "autogluon.tabular>=1.5.0",
     "tabpfn>=9.0.0",
     "relbench==2.1.2",
     "fastdfs==2026.12.4a1",
@@ -61,6 +60,11 @@ relbench = [
 # RelArena model plugin (hop-only search space). Install relarena / relarena-core separately.
 relarena = [
     "tabpfn-extensions",
+]
+# AutoGluon feature generation for the non-raw preprocessor. The submitted
+# RelArena recipe leaves dtypes raw and does not install this.
+autogluon = [
+    "autogluon.tabular>=1.5.0",
 ]
 # Development dependencies
 dev = [

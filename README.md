@@ -37,7 +37,7 @@
 ## Installation ⚙️
 
 
-Requires **Python 3.12**.
+Requires **Python 3.11 or 3.12**.
 
 ```bash
 pip install rdblearn

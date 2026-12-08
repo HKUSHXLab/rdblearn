@@ -5,7 +5,6 @@ import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.preprocessing import LabelEncoder
 from sklearn.pipeline import Pipeline
-from autogluon.features.generators import AutoMLPipelineFeatureGenerator
 from loguru import logger
 from .config import TemporalDiffConfig
 
@@ -183,6 +182,8 @@ class AutoGluonTransformer(BaseEstimator, TransformerMixin):
             self._default_ag_config.update(self.ag_config)
 
     def fit(self, X: pd.DataFrame, y=None):
+        from autogluon.features.generators import AutoMLPipelineFeatureGenerator
+
         self.feature_generator_ = AutoMLPipelineFeatureGenerator(**self._default_ag_config)
         # AutoGluon generator fits and needs the data
         self.feature_generator_.fit(X=X)

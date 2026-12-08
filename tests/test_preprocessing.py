@@ -203,7 +203,7 @@ class TestSafeLabelEncoderTransformer(unittest.TestCase):
 
 
 class TestTabularPreprocessor(unittest.TestCase):
-    @patch('rdblearn.preprocessing.AutoMLPipelineFeatureGenerator')
+    @patch('autogluon.features.generators.AutoMLPipelineFeatureGenerator')
     def test_pipeline_composition(self, mock_ag_class):
         # Mock instance
         mock_ag_instance = MagicMock()
