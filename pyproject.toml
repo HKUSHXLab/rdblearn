@@ -77,6 +77,9 @@ dev = [
     "mypy>=1.0.0",
 ]
 
+[project.entry-points."relarena.models"]
+rdblearn_20261204 = "rdblearn.relarena_20261204"
+
 [project.urls]
 Homepage = "https://github.com/HKUSHXLab/rdblearn"
 Repository = "https://github.com/HKUSHXLab/rdblearn"
