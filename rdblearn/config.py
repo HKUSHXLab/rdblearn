@@ -16,7 +16,8 @@ class RDBLearnConfig(BaseModel):
     Configuration for RDBLearnEstimator.
     """
     # DFS Configuration (passed to fastdfs)
-    # If None, defaults to: {"max_depth": 2, "agg_primitives": ["max", "min", "mean", "count", "mode", "std", "num_unique"], "engine": "dfs2sql"}
+    # If None, defaults to HopKeeper planning and the rf2sql executor.
+    # See RDBLEARN_DEFAULT_CONFIG in constants.py.
     dfs: Optional[DFSConfig] = None
     
     # Preprocessing Configuration (passed to AutoGluon feature generator)

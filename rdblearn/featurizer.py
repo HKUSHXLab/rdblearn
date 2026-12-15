@@ -118,7 +118,7 @@ class RDBFeaturizer:
         A different ``rdb`` is computed one-shot and does not touch that session.
         """
         config = self._dfs_config()
-        if rdb is not None or config.engine != "dfs2sql":
+        if rdb is not None or config.engine != "rf2sql":
             return fastdfs.compute_dfs_features(
                 rdb if rdb is not None else self.rdb_,
                 X,

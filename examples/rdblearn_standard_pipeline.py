@@ -2,7 +2,8 @@
 
 One DFS at depth max(hops) with target augmentation and temporal differences, a
 (hop x foundation model) sweep on validation, a refit of the best pair on train +
-validation, and the test score.
+validation, and the test score. DFS uses HopKeeper and rf2sql, the
+StandardPipeline default.
 
     python examples/rdblearn_standard_pipeline.py --dataset rel-trial --task study-outcome
 """
