@@ -56,9 +56,8 @@ dependencies = [
     "structured-data-models>=0.2.1",
     "relbench==2.1.2",
     "wandb>=0.24.0",
-    # These branches are the HopKeeper planner and the rf2sql executor.
+    # This branch pins HopKeeper feat/unified-fast-api and executes with rf2sql.
     "fastdfs @ git+https://github.com/HKUSHXLab/fastdfs.git@feat/flexible-feature-generator",
-    "hopkeeper @ git+https://github.com/HKUSHXLab/HopKeeper.git@feat/unified-fast-api",
 ]
 
 [project.optional-dependencies]
