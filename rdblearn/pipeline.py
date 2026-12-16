@@ -1,13 +1,18 @@
 """Standard RDBLearn pipeline.
 
-1. Run DFS once at the deepest hop (``max(hops)``) on train and validation, with
-   target-history augmentation and temporal-difference features on. The fastdfs
-   session belongs to that featurizer, not to a model.
-2. Sweep every (hop, foundation model) pair on validation. A hop-``h`` candidate uses
-   exactly the columns a DFS with ``max_depth=h`` would produce, taken from the deep DFS.
-   Models are fit on the preprocessed frame directly.
-3. Refit the best pair on train + validation: a new featurizer (its own session, because
-   the target history now includes validation) and one model.
+1. Plan once with HopKeeper at the deepest hop (``max(hops)``) and execute with
+   ``rf2sql`` on the whole training table plus the full validation set. Then
+   downsample the training feature rows to ``max(context_sizes)``. Target-history
+   augmentation and temporal-difference features are on. The fastdfs session
+   belongs to that featurizer, not to a model.
+2. Sweep every (hop, context size, foundation model) triple on validation. A
+   hop-``h`` candidate uses the columns HopKeeper would emit at that hop. A context
+   size uses the first that many rows of the downsampled feature table (fewer when
+   the training table is smaller). Models are fit on the preprocessed frame directly.
+3. Refit the best triple on train + validation: a new featurizer (its own session,
+   because the target history now includes validation) computes features for every
+   train and validation row, then one model is fit on a sample capped at the
+   winning context size.
 """
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -41,6 +46,15 @@ METRICS: Dict[str, Any] = {
 }
 
 
+def _frontload_classes(features: pd.DataFrame, y: pd.Series) -> tuple:
+    """Move one row of each class to the front so every context prefix keeps all classes."""
+    labels = pd.Series(np.asarray(y), name=y.name).reset_index(drop=True)
+    first = labels.drop_duplicates().index.tolist()
+    rest = [i for i in range(len(labels)) if i not in set(first)]
+    order = first + rest
+    return features.iloc[order].reset_index(drop=True), labels.iloc[order].reset_index(drop=True)
+
+
 def _roc_auc(y, proba, classes) -> float:
     if len(classes) == 2:
         return skm.roc_auc_score(np.asarray(y) == classes[1], proba[:, 1])
@@ -72,10 +86,16 @@ class StandardPipeline:
 
     Args:
         task_type: ``"classification"`` or ``"regression"``.
-        hops: DFS depths to sweep; DFS itself runs once at ``max(hops)``.
+        hops: HopKeeper hops to sweep. Planning runs once at ``max(hops)``.
+        context_sizes: Training-context sizes to sweep, in rows. Features are
+            computed once on the whole training table, then the feature rows are
+            downsampled to the largest size. Each smaller size uses a prefix of
+            that sample. A size larger than the training table uses every row.
         models: Names from ``rdblearn.utils.TFM_FACTORIES`` (e.g. ``"tabpfn-v3.5"``,
             ``"kumo-tabular-medium"``, ``"tabicl-v2"``), or a dict of name ->
             zero-argument estimator factory.
+        progress_path: Optional JSON file rewritten after each candidate so a
+            long sweep can be read before ``fit`` returns.
         metric: Key of :data:`METRICS`; defaults to ``roc_auc`` / ``mae``.
         config: Base ``RDBLearnConfig``. Target augmentation and temporal differences
             are switched on and ``dfs.max_depth`` is set by the pipeline.
@@ -96,11 +116,13 @@ class StandardPipeline:
         self,
         task_type: str,
         hops: Sequence[int] = (2, 3, 4),
+        context_sizes: Sequence[int] = (100_000, 200_000, 300_000),
         models: Union[Sequence[str], Dict[str, Callable[[], Any]]] = ("tabpfn-v3.5", "kumo-tabular-medium"),
         metric: Optional[str] = None,
         config: Optional[RDBLearnConfig] = None,
         model_params: Optional[Dict[str, Any]] = None,
         regression_output_type: Optional[str] = None,
+        progress_path: Optional[str] = None,
     ):
         if task_type not in ("classification", "regression"):
             raise ValueError(f"task_type must be 'classification' or 'regression', got {task_type!r}")
@@ -111,7 +133,11 @@ class StandardPipeline:
         self.regression_output_type = regression_output_type
         self.task_type = task_type
         self.hops = sorted(set(int(h) for h in hops))
+        self.context_sizes = tuple(sorted(set(int(s) for s in context_sizes)))
+        if not self.context_sizes or any(s <= 0 for s in self.context_sizes):
+            raise ValueError(f"context_sizes must be positive, got {context_sizes!r}")
         self.models = models
+        self.progress_path = progress_path
         self.metric = metric or ("roc_auc" if task_type == "classification" else "mae")
         if self.metric not in METRICS:
             raise ValueError(f"Unknown metric {self.metric!r}; expected one of {sorted(METRICS)}")
@@ -131,14 +157,21 @@ class StandardPipeline:
             factories[name] = lambda make=make: make(**self.model_params)
         return factories
 
-    def _config_for_depth(self, depth: int) -> RDBLearnConfig:
+    def _config_for_depth(self, depth: int, max_train_samples: Optional[int] = None) -> RDBLearnConfig:
         base = self.config or RDBLearnConfig(**RDBLEARN_DEFAULT_CONFIG)
         dfs = (base.dfs or DFSConfig()).model_copy(update={"max_depth": depth})
         temporal = (base.temporal_diff or TemporalDiffConfig()).model_copy(update={"enabled": True})
         update = {"dfs": dfs, "enable_target_augmentation": True, "temporal_diff": temporal}
+        if max_train_samples is not None:
+            update["max_train_samples"] = int(max_train_samples)
         if self.regression_output_type is not None:
             update["regression_output_type"] = self.regression_output_type
         return base.model_copy(update=update)
+
+    def _write_progress(self, rows: List[dict]) -> None:
+        if not self.progress_path:
+            return
+        pd.DataFrame(rows).to_json(self.progress_path, orient="records", indent=2)
 
     def _score(self, model, y, predictions) -> float:
         fn, _ = METRICS[self.metric]
@@ -176,6 +209,48 @@ class StandardPipeline:
         model.fit(X, y)
         return model
 
+    def _features_then_downsample(
+        self,
+        featurizer: RDBFeaturizer,
+        frame: pd.DataFrame,
+        target_col: str,
+        rdb: RDB,
+        key_mappings: Dict[str, str],
+        cutoff_time_column: Optional[str],
+        n_keep: int,
+    ):
+        """DFS features for every row of ``frame``, then keep ``n_keep`` training rows.
+
+        ``featurizer.config.max_train_samples`` stays at the model context cap. It is
+        raised only for this call so :meth:`RDBFeaturizer.fit_rdb` does not drop
+        task rows before fastdfs runs.
+        """
+        capped = featurizer.config.max_train_samples
+        featurizer.config = featurizer.config.model_copy(update={"max_train_samples": max(len(frame), 1)})
+        try:
+            X, y = featurizer.fit_rdb(
+                frame.drop(columns=[target_col]), frame[target_col],
+                rdb, key_mappings, cutoff_time_column,
+            )
+            features = featurizer.compute(X)
+        finally:
+            featurizer.config = featurizer.config.model_copy(update={"max_train_samples": capped})
+
+        features = features.reset_index(drop=True)
+        y = pd.Series(np.asarray(y), name=getattr(y, "name", target_col)).reset_index(drop=True)
+        if len(features) > n_keep:
+            label_col = target_col if target_col not in features.columns else "__rdbl_sample_target"
+            sampled = RDBFeaturizer._downsample(
+                features.assign(**{label_col: np.asarray(y)}),
+                label_col,
+                self.task_type,
+                int(n_keep),
+                featurizer.config.stratified_sampling,
+            )
+            y = pd.Series(np.asarray(sampled[label_col]), name=target_col).reset_index(drop=True)
+            features = sampled.drop(columns=[label_col]).reset_index(drop=True)
+        return features, y, X
+
     # ------------------------------------------------------------------ API
 
     def fit(
@@ -198,16 +273,18 @@ class StandardPipeline:
         """
         factories = self._model_factories()
         max_hop = max(self.hops)
+        max_context = max(self.context_sizes)
         self.target_col_ = target_col
 
-        # 1. One DFS at the deepest hop, shared by every candidate.
+        # 1. One HopKeeper plan at the deepest hop, on every training row.
+        #    Downsample the feature rows to the largest context afterwards.
         t0 = time.perf_counter()
-        featurizer = RDBFeaturizer(self._config_for_depth(max_hop), self.task_type)
-        X_train, y_train = featurizer.fit_rdb(
-            train_df.drop(columns=[target_col]), train_df[target_col],
-            rdb, key_mappings, cutoff_time_column,
+        featurizer = RDBFeaturizer(
+            self._config_for_depth(max_hop, max_train_samples=max_context), self.task_type
         )
-        D_train = featurizer.compute(X_train)
+        D_train, y_train, X_train = self._features_then_downsample(
+            featurizer, train_df, target_col, rdb, key_mappings, cutoff_time_column, max_context,
+        )
         D_val = featurizer.features_for_prediction(
             val_df.drop(columns=[target_col]), None, featurizer.compute
         )
@@ -215,6 +292,8 @@ class StandardPipeline:
         featurizer.close()
         self.dfs_seconds_ = time.perf_counter() - t0
 
+        if self.task_type == "classification":
+            D_train, y_train = _frontload_classes(D_train, y_train)
         base_columns = [c for c in D_train.columns if c in X_train.columns]
         computed = set(D_train.columns) - set(base_columns)
         self.hop_columns_ = {}
@@ -225,44 +304,75 @@ class StandardPipeline:
             ))
             self.hop_columns_[hop] = base_columns + [c for c in D_train.columns if c in planned & computed]
         logger.info(
-            f"DFS depth {max_hop}: {len(computed)} features in {self.dfs_seconds_:.1f}s; "
+            f"HopKeeper hop {max_hop}, context {len(D_train)}: {len(computed)} features "
+            f"in {self.dfs_seconds_:.1f}s; "
             + ", ".join(f"hop {h}: {len(c) - len(base_columns)}" for h, c in self.hop_columns_.items())
         )
 
-        # 2. Sweep (hop x model) on validation. The preprocessor depends on the hop's
-        #    columns, not on the model, so it is fit once per hop.
+        # 2. Sweep (hop x context size x model) on validation. Preprocessing depends
+        #    on the hop's columns and the context's rows, so it is fit once per pair.
+        #    Equal effective sizes share one fit.
         rows = []
+        prepared: Dict[tuple, tuple] = {}
+        fitted: Dict[tuple, tuple] = {}
         for hop in self.hops:
             cols = self.hop_columns_[hop]
             config = self._config_for_depth(hop)
-            preprocessor = TabularPreprocessor(
-                ag_config=config.ag_config,
-                temporal_diff_config=config.temporal_diff,
-                cutoff_time=cutoff_time_column,
-            )
-            Xt_train = preprocessor.fit(D_train[cols]).transform(D_train[cols])
-            Xt_val = preprocessor.transform(D_val[cols])
-            for name, make in factories.items():
-                t0 = time.perf_counter()
-                score, error = float("nan"), None
-                try:
-                    model = self._fit_model(make, config, Xt_train, y_train)
-                    predictions = model.predict_proba(Xt_val) if self.task_type == "classification" else model.predict(Xt_val)
-                    score = self._score(model, y_val, np.asarray(predictions))
-                    logger.info(f"hop={hop} model={name}: val {self.metric}={score:.4f}")
-                    del model
-                except Exception as e:
-                    if not self._is_out_of_memory(e):
-                        raise
-                    error = f"{type(e).__name__}: {e}"
-                    logger.warning(f"hop={hop} model={name}: out of memory, skipped ({error})")
-                finally:
-                    self._free_gpu_memory()
-                rows.append({
-                    "hop": hop, "model": name, "n_features": len(cols) - len(base_columns),
-                    f"val_{self.metric}": score, "seconds": time.perf_counter() - t0, "error": error,
-                })
-        self.results_ = pd.DataFrame(rows)
+            for context in self.context_sizes:
+                n_train = min(int(context), len(D_train))
+                if (hop, n_train) not in prepared:
+                    preprocessor = TabularPreprocessor(
+                        ag_config=config.ag_config,
+                        temporal_diff_config=config.temporal_diff,
+                        cutoff_time=cutoff_time_column,
+                    )
+                    train_slice = D_train.iloc[:n_train][cols]
+                    Xt_train = preprocessor.fit(train_slice).transform(train_slice)
+                    Xt_val = preprocessor.transform(D_val[cols])
+                    prepared[(hop, n_train)] = (Xt_train, Xt_val, y_train.iloc[:n_train])
+                Xt_train, Xt_val, y_fit = prepared[(hop, n_train)]
+                for name, make in factories.items():
+                    key = (hop, n_train, name)
+                    if key not in fitted:
+                        t0 = time.perf_counter()
+                        score, error = float("nan"), None
+                        try:
+                            model = self._fit_model(make, config, Xt_train, y_fit)
+                            predictions = (
+                                model.predict_proba(Xt_val)
+                                if self.task_type == "classification"
+                                else model.predict(Xt_val)
+                            )
+                            score = self._score(model, y_val, np.asarray(predictions))
+                            logger.info(
+                                f"hop={hop} context={context} n_train={n_train} model={name}: "
+                                f"val {self.metric}={score:.4f}"
+                            )
+                            del model
+                        except Exception as e:
+                            if not self._is_out_of_memory(e):
+                                raise
+                            error = f"{type(e).__name__}: {e}"
+                            logger.warning(
+                                f"hop={hop} context={context} n_train={n_train} model={name}: "
+                                f"out of memory, skipped ({error})"
+                            )
+                        finally:
+                            self._free_gpu_memory()
+                        fitted[key] = (score, error, time.perf_counter() - t0)
+                    score, error, seconds = fitted[key]
+                    rows.append({
+                        "hop": hop,
+                        "context_size": int(context),
+                        "n_train": n_train,
+                        "model": name,
+                        "n_features": len(cols) - len(base_columns),
+                        f"val_{self.metric}": score,
+                        "seconds": seconds,
+                        "error": error,
+                    })
+                    self.results_ = pd.DataFrame(rows)
+                    self._write_progress(rows)
 
         # 3. Refit the best (hop, model) on train + validation. The history table now
         #    includes validation, so this is a new featurizer and a new session.
@@ -278,17 +388,22 @@ class StandardPipeline:
         self.featurizer_ = None
         self.model_ = None
         for _, row in ranked.iterrows():
-            best = {"hop": int(row["hop"]), "model": row["model"], score_col: float(row[score_col])}
+            best = {
+                "hop": int(row["hop"]),
+                "context_size": int(row["context_size"]),
+                "model": row["model"],
+                score_col: float(row[score_col]),
+            }
             logger.info(f"Best: {best}; refitting on train + validation.")
             t0 = time.perf_counter()
-            config = self._config_for_depth(best["hop"])
+            config = self._config_for_depth(best["hop"], max_train_samples=best["context_size"])
             featurizer = RDBFeaturizer(config, self.task_type)
             try:
-                X, y = featurizer.fit_rdb(
-                    train_val.drop(columns=[target_col]), train_val[target_col],
-                    rdb, key_mappings, cutoff_time_column,
+                features, y, _ = self._features_then_downsample(
+                    featurizer, train_val, target_col, rdb, key_mappings,
+                    cutoff_time_column, best["context_size"],
                 )
-                Xt = featurizer.fit_preprocessor(featurizer.compute(X))
+                Xt = featurizer.fit_preprocessor(features)
                 model = self._fit_model(factories[best["model"]], config, Xt, y)
             except Exception as e:
                 if not self._is_out_of_memory(e):

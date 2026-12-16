@@ -1,9 +1,8 @@
 """Standard RDBLearn pipeline on a RelBench task.
 
-One DFS at depth max(hops) with target augmentation and temporal differences, a
-(hop x foundation model) sweep on validation, a refit of the best pair on train +
-validation, and the test score. DFS uses HopKeeper and rf2sql, the
-StandardPipeline default.
+HopKeeper plans once at the deepest hop and rf2sql executes it. The sweep is
+hop x context size x foundation model on validation, then a refit of the best
+triple on train + validation, then the test score.
 
     python examples/rdblearn_standard_pipeline.py --dataset rel-trial --task study-outcome
 """
@@ -19,6 +18,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--dataset", default="rel-trial")
 parser.add_argument("--task", default="study-outcome")
 parser.add_argument("--hops", type=int, nargs="+", default=[2, 3, 4])
+parser.add_argument("--context-sizes", type=int, nargs="+", default=[100_000, 200_000, 300_000])
 parser.add_argument("--models", nargs="+", default=["tabpfn-v3.5", "kumo-tabular-medium"])
 parser.add_argument("--device", default="cuda")
 parser.add_argument("--seed", type=int, default=0, help="Seeds training-set downsampling.")
@@ -36,6 +36,7 @@ task_type = "regression" if "regression" in (md.task_type or "") else "classific
 pipeline = StandardPipeline(
     task_type=task_type,
     hops=args.hops,
+    context_sizes=args.context_sizes,
     models=args.models,
     metric="roc_auc" if task_type == "classification" else "mae",
     model_params={"device": args.device},

@@ -246,6 +246,7 @@ class TestStandardPipeline(unittest.TestCase):
         pipe = StandardPipeline(
             task_type="classification",
             hops=(2, 3, 4),
+            context_sizes=(10_000,),
             models={"col0": lambda: FirstFeatureClassifier(0), "col5": lambda: FirstFeatureClassifier(5)},
         )
         pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
@@ -255,7 +256,10 @@ class TestStandardPipeline(unittest.TestCase):
         n_features = pipe.results_.groupby("hop")["n_features"].first()
         self.assertTrue(n_features.is_monotonic_increasing)
         best = pipe.results_.loc[pipe.results_["val_roc_auc"].idxmax()]
-        self.assertEqual((pipe.best_["hop"], pipe.best_["model"]), (best["hop"], best["model"]))
+        self.assertEqual(
+            (pipe.best_["hop"], pipe.best_["context_size"], pipe.best_["model"]),
+            (best["hop"], best["context_size"], best["model"]),
+        )
 
         final = pipe.featurizer_
         self.assertEqual(final.config.dfs.max_depth, pipe.best_["hop"])
@@ -288,6 +292,7 @@ class TestStandardPipeline(unittest.TestCase):
         pipe = StandardPipeline(
             task_type="classification",
             hops=(2, 3),
+            context_sizes=(10_000,),
             models={"oom": lambda: OutOfMemoryClassifier(), "col0": lambda: FirstFeatureClassifier(0)},
         )
         pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
@@ -307,6 +312,7 @@ class TestStandardPipeline(unittest.TestCase):
         pipe = StandardPipeline(
             task_type="classification",
             hops=(2,),
+            context_sizes=(10_000,),
             models={
                 "a": lambda: OutOfMemoryClassifier(0, max_rows=n_train),
                 "b": lambda: OutOfMemoryClassifier(0, max_rows=n_train, reverse=True),
@@ -372,13 +378,61 @@ class TestStandardPipeline(unittest.TestCase):
         pipe.score(test)
         self.assertEqual(pipe.model_.estimator.output_type, "mean")
 
+    def test_context_sizes_share_one_sample_and_record_each_size(self):
+        rdb, train, val, _ = make_relational_data(n_users=40)
+        seen = []
+
+        class CountingClassifier(FirstFeatureClassifier):
+            def fit(self, X, y):
+                seen.append(len(X))
+                return super().fit(X, y)
+
+        pipe = StandardPipeline(
+            "classification",
+            hops=(2,),
+            context_sizes=(5, 12, 100_000),
+            models={"count": lambda: CountingClassifier()},
+        )
+        pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+
+        self.assertEqual(list(pipe.results_["context_size"]), [5, 12, 100_000])
+        self.assertEqual(list(pipe.results_["n_train"]), [5, 12, len(train)])
+        self.assertEqual(seen[:3], [5, 12, len(train)])
+        self.assertIn(pipe.best_["context_size"], (5, 12, 100_000))
+        self.assertEqual(seen[-1], min(pipe.best_["context_size"], len(train) + len(val)))
+        self.assertEqual(pipe.featurizer_.config.max_train_samples, pipe.best_["context_size"])
+
+    def test_fastdfs_sees_every_training_row_before_downsample(self):
+        rdb, train, val, _ = make_relational_data()
+        lengths = []
+        original = DFSSession.compute
+
+        def record(self, frame):
+            lengths.append(len(frame))
+            return original(self, frame)
+
+        pipe = StandardPipeline(
+            "classification",
+            hops=(2,),
+            context_sizes=(5,),
+            models={"col0": lambda: FirstFeatureClassifier(0)},
+        )
+        with patch.object(DFSSession, "compute", record):
+            pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+
+        self.assertEqual(lengths[0], len(train))
+        self.assertEqual(lengths[1], len(val))
+        self.assertEqual(lengths[2], len(train) + len(val))
+        self.assertEqual(int(pipe.results_["n_train"].iloc[0]), 5)
+        self.assertEqual(len(pipe.featurizer_.history_df_), len(train) + len(val))
+
 
 @unittest.skipUnless(HAS_CUDA, "needs a GPU and foundation-model weights")
 class TestStandardPipelineWithFoundationModels(unittest.TestCase):
     def test_default_models_tabpfn_v35_and_kumo_medium(self):
         rdb, train, val, test = make_relational_data()
         pipe = StandardPipeline(
-            task_type="classification", hops=(2, 3),
+            task_type="classification", hops=(2, 3), context_sizes=(10_000,),
             model_params={"n_estimators": 1},
         )
         pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
