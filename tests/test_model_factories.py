@@ -10,6 +10,8 @@ from rdblearn.utils import (
     KUMO_TABULAR_SIZES,
     KumoTabularWrapperClassifier,
     KumoTabularWrapperRegressor,
+    kumo_large_max_columns,
+    select_kumo_large_columns,
     TABPFN_VERSIONS,
     TFM_FACTORIES,
     make_tabicl_classifier,
@@ -81,6 +83,123 @@ def _toy_frame(n=120, seed=0):
     rng = np.random.default_rng(seed)
     X = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n), "c": rng.integers(0, 3, size=n)})
     return X, rng
+
+
+def test_kumo_query_batches_are_5000_rows():
+    clf = KumoTabularWrapperClassifier()
+    clf.classes_ = np.array(["neg", "pos"])
+
+    class _Values:
+        def __init__(self, n):
+            self._n = n
+
+        def float(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return np.zeros((self._n, 2))
+
+    widths = []
+
+    class _Model:
+        def predict(self, table):
+            widths.append(len(table))
+            return type("Out", (), {"numerical": _Values(len(table)), "columns": {"numerical": [0, 1]}})()
+
+    clf.model_ = _Model()
+    clf._table = lambda frame: frame
+    clf._release_predict_cache = lambda: None
+    proba = clf.predict_proba(pd.DataFrame({"a": np.arange(12000)}))
+    assert widths == [5000, 5000, 2000]
+    assert proba.shape == (12000, 2)
+
+    large = KumoTabularWrapperClassifier(size="large")
+    large.classes_ = np.array(["neg", "pos"])
+    large.model_ = _Model()
+    large._table = lambda frame: frame
+    large._release_predict_cache = lambda: None
+    widths.clear()
+    large.predict_proba(pd.DataFrame({"a": np.arange(3000)}))
+    assert widths == [1024, 1024, 952]
+
+
+def test_kumo_large_column_budget_follows_context_size():
+    assert kumo_large_max_columns(1) == 1330
+    assert kumo_large_max_columns(100_000) == 1330
+    assert kumo_large_max_columns(100_001) == 470
+    assert kumo_large_max_columns(200_000) == 470
+    assert kumo_large_max_columns(200_001) == 440
+    assert kumo_large_max_columns(300_000) == 440
+    assert kumo_large_max_columns(500_000) == 440
+
+
+def test_kumo_large_keeps_shallow_hops_and_subsamples_the_overflow_hop():
+    columns = [
+        "id",
+        "d0__age",
+        "d1__posts.COUNT(id)",
+        "d1__posts.MEAN(score)",
+        "d1_posts_epochtime_diff",
+        "d2__a",
+        "d2__b",
+        "d2__c",
+        "d2__d",
+        "d3__later",
+    ]
+    # Hop 0 has 2, hop 1 has 3, so a budget of 6 keeps both and 1 of the 4 hop-2 columns.
+    kept = select_kumo_large_columns(columns, cap=6, random_state=0)
+    assert kept[:5] == columns[:5]
+    assert len(kept) == 6
+    assert kept[5] in columns[5:9]
+    assert "d3__later" not in kept
+    assert select_kumo_large_columns(columns, cap=6, random_state=0) == kept
+    assert select_kumo_large_columns(columns, cap=6, random_state=1) != kept
+    # A budget that lands inside hop 0 does not take any later hop.
+    only_hop0 = select_kumo_large_columns(columns, cap=1, random_state=0)
+    assert len(only_hop0) == 1
+    assert only_hop0[0] in ("id", "d0__age")
+
+
+def test_kumo_large_keeps_a_seeded_column_subset():
+    frame = pd.DataFrame({f"c{i}": np.arange(20) for i in range(1400)})
+    first = KumoTabularWrapperClassifier(size="large", random_state=0)
+    second = KumoTabularWrapperClassifier(size="large", random_state=0)
+    other = KumoTabularWrapperClassifier(size="large", random_state=1)
+    medium = KumoTabularWrapperClassifier(size="medium", random_state=0)
+    kept = first._limit_large_columns(frame)
+    assert kept.shape == (20, 1330)
+    assert list(kept.columns) == list(second._limit_large_columns(frame).columns)
+    assert list(kept.columns) != list(other._limit_large_columns(frame).columns)
+    assert medium._limit_large_columns(frame).shape == (20, 1400)
+
+    seen = []
+
+    class _Values:
+        def float(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return np.zeros((20, 1))
+
+    class _Model:
+        def predict(self, table):
+            seen.append(list(table.columns))
+            return type("Out", (), {"numerical": _Values(), "columns": {"numerical": [0]}})()
+
+    first.feature_columns_ = list(kept.columns)
+    first.model_ = _Model()
+    first.classes_ = np.array(["neg"])
+    first._table = lambda incoming: incoming
+    first._release_predict_cache = lambda: None
+    proba = first.predict_proba(frame)
+    assert seen == [list(kept.columns)]
+    assert proba.shape == (20, 1)
 
 
 def test_kumo_classifier_small_cpu():

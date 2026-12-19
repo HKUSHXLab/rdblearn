@@ -1,18 +1,22 @@
 """Standard RDBLearn pipeline.
 
 1. Plan once with HopKeeper at the deepest hop (``max(hops)``) and execute with
-   ``rf2sql`` on the whole training table plus the full validation set. Then
-   downsample the training feature rows to ``max(context_sizes)``. Target-history
+   ``rf2sql`` on the training table plus the full validation set. A training
+   table larger than ``max_train_rows`` is cut to its most recent rows before
+   those rows are featurized. The target-history table keeps every training row.
+   Then downsample the training feature rows to ``max(context_sizes)``. Target-history
    augmentation and temporal-difference features are on. The fastdfs session
    belongs to that featurizer, not to a model.
 2. Sweep every (hop, context size, foundation model) triple on validation. A
    hop-``h`` candidate uses the columns HopKeeper would emit at that hop. A context
    size uses the first that many rows of the downsampled feature table (fewer when
-   the training table is smaller). Models are fit on the preprocessed frame directly.
-3. Refit the best triple on train + validation: a new featurizer (its own session,
-   because the target history now includes validation) computes features for every
-   train and validation row, then one model is fit on a sample capped at the
-   winning context size.
+   the training table is smaller). A higher hop whose feature columns repeat a
+   lower hop is skipped, and a larger context that would train on the same rows
+   as a smaller context is skipped. Models are fit on the preprocessed frame directly.
+3. Refit the best triple on the capped train rows plus validation: a new featurizer
+   (its own session, because the target history now includes validation) computes
+   features for those rows. Its history table is the whole training table plus
+   validation. One model is then fit on a sample capped at the winning context size.
 """
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
@@ -81,6 +85,58 @@ def planned_dfs_columns(
     return [dfs_feature_column_name(f) for f in features]
 
 
+def _hops_with_new_features(hops, hop_columns):
+    """Lowest hop for each distinct feature-column list. Later copies are redundant."""
+    kept, skipped = [], []
+    seen = {}
+    for hop in hops:
+        columns = tuple(hop_columns[hop])
+        if columns in seen:
+            skipped.append((hop, seen[columns]))
+        else:
+            seen[columns] = hop
+            kept.append(hop)
+    return kept, skipped
+
+
+def _contexts_with_new_samples(context_sizes, n_rows):
+    """Smallest context for each distinct training-row count. Larger copies are redundant."""
+    kept, skipped = [], []
+    seen = {}
+    for context in context_sizes:
+        n_train = min(int(context), int(n_rows))
+        if n_train in seen:
+            skipped.append((int(context), seen[n_train]))
+        else:
+            seen[n_train] = int(context)
+            kept.append((int(context), n_train))
+    return kept, skipped
+
+
+def most_recent_train_rows(
+    frame: pd.DataFrame,
+    time_column: Optional[str],
+    limit: Optional[int],
+) -> pd.DataFrame:
+    """The latest ``limit`` rows of the training table.
+
+    Rows are ordered by ``time_column`` and the tail is kept. Missing times are
+    older than every recorded time, so they are dropped first. Without a time
+    column the tail of ``frame`` is kept. A table already at or under ``limit``,
+    and a ``limit`` of ``None``, is returned unchanged.
+    """
+    if limit is None or len(frame) <= int(limit):
+        return frame
+    limit = int(limit)
+    if time_column is None or time_column not in frame.columns:
+        return frame.iloc[-limit:].reset_index(drop=True)
+    present = frame.loc[~frame[time_column].isna()].sort_values(time_column, kind="mergesort")
+    if len(present) >= limit:
+        return present.iloc[-limit:].reset_index(drop=True)
+    missing = frame.loc[frame[time_column].isna()]
+    return pd.concat([missing.iloc[-(limit - len(present)):], present], ignore_index=True)
+
+
 class StandardPipeline:
     """Hop x foundation-model sweep on validation, then refit of the best pair on train + val.
 
@@ -88,9 +144,15 @@ class StandardPipeline:
         task_type: ``"classification"`` or ``"regression"``.
         hops: HopKeeper hops to sweep. Planning runs once at ``max(hops)``.
         context_sizes: Training-context sizes to sweep, in rows. Features are
-            computed once on the whole training table, then the feature rows are
+            computed once on the training table, then the feature rows are
             downsampled to the largest size. Each smaller size uses a prefix of
             that sample. A size larger than the training table uses every row.
+            The training rows that are featurized are first cut to the
+            ``max_train_rows`` most recent rows; validation rows are left whole.
+            Target history keeps every training row.
+            A larger size that would train on the same rows as a smaller size is
+            skipped. A higher hop whose feature columns repeat a lower hop is
+            skipped; a later hop that adds columns still runs.
         models: Names from ``rdblearn.utils.TFM_FACTORIES`` (e.g. ``"tabpfn-v3.5"``,
             ``"kumo-tabular-medium"``, ``"tabicl-v2"``), or a dict of name ->
             zero-argument estimator factory.
@@ -102,6 +164,9 @@ class StandardPipeline:
         model_params: Keyword overrides passed to every named model factory (e.g. ``device``).
         regression_output_type: Point prediction of regressors, ``"median"`` or ``"mean"``.
             ``None`` keeps ``config.regression_output_type`` (``"median"`` by default).
+        max_train_rows: Most recent training rows to featurize. Rows older than
+            that stay in the target-history table and are not flattened. ``None``
+            featurizes every training row.
 
     A candidate that runs out of memory is recorded with a NaN score and an ``error``
     in ``results_``; if the best candidate runs out of memory during the refit, the
@@ -123,6 +188,7 @@ class StandardPipeline:
         model_params: Optional[Dict[str, Any]] = None,
         regression_output_type: Optional[str] = None,
         progress_path: Optional[str] = None,
+        max_train_rows: Optional[int] = 1_000_000,
     ):
         if task_type not in ("classification", "regression"):
             raise ValueError(f"task_type must be 'classification' or 'regression', got {task_type!r}")
@@ -143,6 +209,11 @@ class StandardPipeline:
             raise ValueError(f"Unknown metric {self.metric!r}; expected one of {sorted(METRICS)}")
         self.config = config
         self.model_params = model_params or {}
+        if max_train_rows is not None:
+            max_train_rows = int(max_train_rows)
+            if max_train_rows <= 0:
+                raise ValueError(f"max_train_rows must be positive, got {max_train_rows}")
+        self.max_train_rows = max_train_rows
 
     # ------------------------------------------------------------------ helpers
 
@@ -218,8 +289,12 @@ class StandardPipeline:
         key_mappings: Dict[str, str],
         cutoff_time_column: Optional[str],
         n_keep: int,
+        history: Optional[pd.DataFrame] = None,
     ):
         """DFS features for every row of ``frame``, then keep ``n_keep`` training rows.
+
+        ``history`` is the target-history table. It can contain training rows that
+        ``frame`` no longer has. ``None`` stores history from ``frame``.
 
         ``featurizer.config.max_train_samples`` stays at the model context cap. It is
         raised only for this call so :meth:`RDBFeaturizer.fit_rdb` does not drop
@@ -230,7 +305,7 @@ class StandardPipeline:
         try:
             X, y = featurizer.fit_rdb(
                 frame.drop(columns=[target_col]), frame[target_col],
-                rdb, key_mappings, cutoff_time_column,
+                rdb, key_mappings, cutoff_time_column, history=history,
             )
             features = featurizer.compute(X)
         finally:
@@ -275,8 +350,17 @@ class StandardPipeline:
         max_hop = max(self.hops)
         max_context = max(self.context_sizes)
         self.target_col_ = target_col
+        full_train = train_df
+        n_train_rows = len(train_df)
+        train_df = most_recent_train_rows(train_df, cutoff_time_column, self.max_train_rows)
+        if len(train_df) < n_train_rows:
+            by = f" by {cutoff_time_column}" if cutoff_time_column else ""
+            logger.info(
+                f"Capped the train target table to the {len(train_df)} most recent rows "
+                f"(from {n_train_rows}{by}). Target history keeps all {n_train_rows} training rows."
+            )
 
-        # 1. One HopKeeper plan at the deepest hop, on every training row.
+        # 1. One HopKeeper plan at the deepest hop, on every remaining training row.
         #    Downsample the feature rows to the largest context afterwards.
         t0 = time.perf_counter()
         featurizer = RDBFeaturizer(
@@ -284,6 +368,7 @@ class StandardPipeline:
         )
         D_train, y_train, X_train = self._features_then_downsample(
             featurizer, train_df, target_col, rdb, key_mappings, cutoff_time_column, max_context,
+            history=full_train,
         )
         D_val = featurizer.features_for_prediction(
             val_df.drop(columns=[target_col]), None, featurizer.compute
@@ -302,7 +387,14 @@ class StandardPipeline:
                 featurizer.rdb_, X_train, key_mappings, cutoff_time_column,
                 self._config_for_depth(hop).dfs,
             ))
-            self.hop_columns_[hop] = base_columns + [c for c in D_train.columns if c in planned & computed]
+            columns = base_columns + [c for c in D_train.columns if c in planned & computed]
+            # TF-IDF components are attached after planning, so they are not in
+            # the planned name set. They are a depth-1 direct encoding and belong
+            # on every hop the model trains.
+            for name in featurizer.text_embedding_columns_:
+                if name in computed and name not in columns:
+                    columns.append(name)
+            self.hop_columns_[hop] = columns
         logger.info(
             f"HopKeeper hop {max_hop}, context {len(D_train)}: {len(computed)} features "
             f"in {self.dfs_seconds_:.1f}s; "
@@ -311,15 +403,23 @@ class StandardPipeline:
 
         # 2. Sweep (hop x context size x model) on validation. Preprocessing depends
         #    on the hop's columns and the context's rows, so it is fit once per pair.
-        #    Equal effective sizes share one fit.
+        #    A higher hop with the same feature columns, or a larger context with the
+        #    same training-row count, would fit the same frame and is skipped.
+        hops, skipped_hops = _hops_with_new_features(self.hops, self.hop_columns_)
+        contexts, skipped_contexts = _contexts_with_new_samples(self.context_sizes, len(D_train))
+        for hop, lower in skipped_hops:
+            n_features = len(self.hop_columns_[hop]) - len(base_columns)
+            logger.info(f"skip hop={hop}: {n_features} features, same as hop {lower}")
+        for context, smaller in skipped_contexts:
+            n_train = min(context, len(D_train))
+            logger.info(f"skip context={context}: n_train={n_train}, same as context {smaller}")
         rows = []
         prepared: Dict[tuple, tuple] = {}
         fitted: Dict[tuple, tuple] = {}
-        for hop in self.hops:
+        for hop in hops:
             cols = self.hop_columns_[hop]
             config = self._config_for_depth(hop)
-            for context in self.context_sizes:
-                n_train = min(int(context), len(D_train))
+            for context, n_train in contexts:
                 if (hop, n_train) not in prepared:
                     preprocessor = TabularPreprocessor(
                         ag_config=config.ag_config,
@@ -374,8 +474,9 @@ class StandardPipeline:
                     self.results_ = pd.DataFrame(rows)
                     self._write_progress(rows)
 
-        # 3. Refit the best (hop, model) on train + validation. The history table now
-        #    includes validation, so this is a new featurizer and a new session.
+        # 3. Refit the best (hop, model) on the capped train rows plus validation.
+        #    History is the whole training table plus validation, so this is a new
+        #    featurizer and a new session.
         _, greater_is_better = METRICS[self.metric]
         score_col = f"val_{self.metric}"
         ranked = self.results_.dropna(subset=[score_col]).sort_values(
@@ -385,6 +486,7 @@ class StandardPipeline:
             raise RuntimeError(f"Every candidate ran out of memory:\n{self.results_}")
 
         train_val = pd.concat([train_df, val_df], ignore_index=True)
+        history_val = pd.concat([full_train, val_df], ignore_index=True)
         self.featurizer_ = None
         self.model_ = None
         for _, row in ranked.iterrows():
@@ -401,7 +503,7 @@ class StandardPipeline:
             try:
                 features, y, _ = self._features_then_downsample(
                     featurizer, train_val, target_col, rdb, key_mappings,
-                    cutoff_time_column, best["context_size"],
+                    cutoff_time_column, best["context_size"], history=history_val,
                 )
                 Xt = featurizer.fit_preprocessor(features)
                 model = self._fit_model(factories[best["model"]], config, Xt, y)

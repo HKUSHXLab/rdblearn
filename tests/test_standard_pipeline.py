@@ -14,7 +14,13 @@ from rdblearn.config import RDBLearnConfig
 from rdblearn.constants import RDBLEARN_DEFAULT_CONFIG, TARGET_HISTORY_TABLE_NAME
 from rdblearn.estimator import RDBLearnClassifier, RDBLearnRegressor
 from rdblearn.featurizer import RDBFeaturizer
-from rdblearn.pipeline import StandardPipeline, planned_dfs_columns
+from rdblearn.pipeline import (
+    StandardPipeline,
+    _contexts_with_new_samples,
+    _hops_with_new_features,
+    most_recent_train_rows,
+    planned_dfs_columns,
+)
 
 try:
     import torch
@@ -425,6 +431,80 @@ class TestStandardPipeline(unittest.TestCase):
         self.assertEqual(lengths[2], len(train) + len(val))
         self.assertEqual(int(pipe.results_["n_train"].iloc[0]), 5)
         self.assertEqual(len(pipe.featurizer_.history_df_), len(train) + len(val))
+
+    def test_train_table_keeps_the_most_recent_rows(self):
+        frame = pd.DataFrame({
+            "id": [1, 2, 3, 4, 5],
+            "ts": pd.to_datetime(["2020-01-02", None, "2020-01-04", "2020-01-01", "2020-01-03"]),
+        })
+        kept = most_recent_train_rows(frame, "ts", 2)
+        self.assertEqual(list(kept["id"]), [5, 3])
+        self.assertEqual(list(most_recent_train_rows(frame, None, 2)["id"]), [4, 5])
+        self.assertEqual(len(most_recent_train_rows(frame, "ts", None)), 5)
+
+        rdb, train, val, _ = make_relational_data()
+        lengths = []
+        original = DFSSession.compute
+
+        def record(self, seen):
+            lengths.append(len(seen))
+            return original(self, seen)
+
+        pipe = StandardPipeline(
+            "classification",
+            hops=(2,),
+            context_sizes=(5,),
+            models={"col0": lambda: FirstFeatureClassifier(0)},
+            max_train_rows=80,
+        )
+        with patch.object(DFSSession, "compute", record):
+            pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+
+        recent = train[train["cutoff"] == pd.Timestamp("2023-08-01")]
+        self.assertEqual(lengths[0], 80)
+        self.assertEqual(lengths[1], len(val))
+        self.assertEqual(lengths[2], 80 + len(val))
+        history = pipe.featurizer_.history_df_
+        self.assertEqual(len(history), len(train) + len(val))
+        history_train = history.iloc[:len(train)]
+        self.assertEqual((history_train["cutoff"] == pd.Timestamp("2023-06-01")).sum(), 80)
+        self.assertEqual((history_train["cutoff"] == pd.Timestamp("2023-08-01")).sum(), 80)
+        self.assertTrue((history.iloc[len(train):]["cutoff"] == pd.Timestamp("2023-09-01")).all())
+        self.assertEqual(len(recent), 80)
+
+    def test_duplicate_hop_and_context_are_skipped(self):
+        hops, skipped_hops = _hops_with_new_features(
+            [2, 3, 4],
+            {2: ["a", "b"], 3: ["a", "b"], 4: ["a", "b", "c"]},
+        )
+        self.assertEqual(hops, [2, 4])
+        self.assertEqual(skipped_hops, [(3, 2)])
+        contexts, skipped_contexts = _contexts_with_new_samples(
+            [100_000, 200_000, 300_000], 142_877,
+        )
+        self.assertEqual(contexts, [(100_000, 100_000), (200_000, 142_877)])
+        self.assertEqual(skipped_contexts, [(300_000, 200_000)])
+
+        rdb, train, val, _ = make_relational_data()
+        seen = []
+
+        class CountingClassifier(FirstFeatureClassifier):
+            def fit(self, X, y):
+                seen.append(len(X))
+                return super().fit(X, y)
+
+        pipe = StandardPipeline(
+            "classification",
+            hops=(2, 3, 4),
+            context_sizes=(5, len(train), len(train) + 50_000),
+            models={"count": lambda: CountingClassifier()},
+        )
+        with patch("rdblearn.pipeline.planned_dfs_columns", return_value=[]):
+            pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+
+        self.assertEqual(list(pipe.results_["hop"]), [2])
+        self.assertEqual(list(pipe.results_["context_size"]), [5, len(train)])
+        self.assertEqual(seen[:2], [5, len(train)])
 
 
 @unittest.skipUnless(HAS_CUDA, "needs a GPU and foundation-model weights")

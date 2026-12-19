@@ -2,7 +2,9 @@
 
 HopKeeper plans once at hop 4 and rf2sql executes it. The sweep is hops 2, 3,
 and 4, context sizes 100000, 200000, and 300000, and both default models
-(tabpfn-v3.5 and kumo-tabular-medium).
+(tabpfn-v3.5 and kumo-tabular-medium). A higher hop with the same feature
+columns as a lower hop is skipped, and a larger context that trains on the
+same rows as a smaller context is skipped.
 
     python examples/rdblearn_4dbinfer_standard_pipeline.py \
         --dataset retailrocket --task cvr --output /tmp/retailrocket_cvr.json
@@ -15,6 +17,8 @@ import numpy as np
 from loguru import logger
 
 from rdblearn import RDBDataset, StandardPipeline
+from rdblearn.config import RDBLearnConfig
+from rdblearn.constants import RDBLEARN_DEFAULT_CONFIG
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--dataset", required=True)
@@ -43,10 +47,13 @@ elif "regression" in task_type:
 else:
     raise SystemExit(f"{args.dataset}/{args.task} has task type {task_type!r}, which this sweep does not run")
 
+text_cfg = RDBLearnConfig(**RDBLEARN_DEFAULT_CONFIG)
 print(
     f"task {args.dataset}/{args.task} type={kind} "
     f"train={tuple(task.train_df.shape)} val={tuple(task.val_df.shape)} "
-    f"test={tuple(task.test_df.shape)} keys={md.key_mappings}",
+    f"test={tuple(task.test_df.shape)} keys={md.key_mappings} "
+    f"one_to_one_text={text_cfg.one_to_one_text} "
+    f"flattened_text_embedding={text_cfg.flattened_text_embedding}",
     flush=True,
 )
 
@@ -87,6 +94,8 @@ if test_score is not None:
 payload = {
     "dataset": args.dataset,
     "task": args.task,
+    "one_to_one_text": text_cfg.one_to_one_text,
+    "flattened_text_embedding": text_cfg.flattened_text_embedding,
     "metric": pipeline.metric,
     "feature_seconds": pipeline.dfs_seconds_,
     "refit_seconds": pipeline.refit_seconds_,

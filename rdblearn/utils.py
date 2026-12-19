@@ -1,6 +1,8 @@
-from typing import Any, Dict, Optional, Union, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Union, Tuple
+import re
 import numpy as np
 import pandas as pd
+from loguru import logger
 from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
 
@@ -377,6 +379,63 @@ def make_tabicl_regressor(**overrides):
 # ---------------------------------------------------------------------------
 
 KUMO_TABULAR_SIZES = ("small", "medium", "large")
+# Query rows per Kumo predict call. Small and medium share ``predict_batch_size``.
+# Large uses 1024, the batch the column caps below were computed for.
+KUMO_PREDICT_ROWS = 5000
+KUMO_LARGE_PREDICT_ROWS = 1024
+# Kumo large column caps on a 95 GiB GPU with a 1024-row inference batch.
+# A context at or below the first entry uses that column count; anything above
+# 300_000 rows keeps the last cap. Whole hops are kept from hop 0 upward, and
+# only the hop that crosses the cap is subsampled.
+_COLUMN_HOP = re.compile(r"^d(\d+)(?:__|_)")
+KUMO_LARGE_COLUMN_CAPS = (
+    (100_000, 1330),
+    (200_000, 470),
+    (300_000, 440),
+)
+
+
+def kumo_large_max_columns(n_rows: int) -> int:
+    """Column budget for Kumo large at a context of ``n_rows`` training rows."""
+    rows = int(n_rows)
+    for limit, cap in KUMO_LARGE_COLUMN_CAPS:
+        if rows <= limit:
+            return cap
+    return KUMO_LARGE_COLUMN_CAPS[-1][1]
+
+
+def _column_hop(name: str) -> int:
+    """Hop of a model column. ``d2__`` and a sanitized ``d2_`` diff are hop 2.
+
+    Columns with no depth prefix are the target row's own fields, hop 0.
+    """
+    match = _COLUMN_HOP.match(str(name))
+    return int(match.group(1)) if match else 0
+
+
+def select_kumo_large_columns(columns: Sequence[str], cap: int, random_state: Optional[int]) -> List[str]:
+    """Keep whole hops from hop 0 up, and subsample only the hop that exceeds ``cap``."""
+    if cap >= len(columns):
+        return list(columns)
+    groups: Dict[int, List[str]] = {}
+    for name in columns:
+        groups.setdefault(_column_hop(name), []).append(name)
+    rng = np.random.default_rng(random_state)
+    kept: List[str] = []
+    for hop in sorted(groups):
+        hop_columns = groups[hop]
+        room = cap - len(kept)
+        if room <= 0:
+            break
+        if len(hop_columns) <= room:
+            kept.extend(hop_columns)
+            continue
+        chosen = np.sort(rng.choice(len(hop_columns), size=room, replace=False))
+        kept.extend(hop_columns[i] for i in chosen)
+        break
+    order = {name: i for i, name in enumerate(columns)}
+    kept.sort(key=order.get)
+    return kept
 
 
 def _kumo_feature_stypes(X: pd.DataFrame) -> Dict[str, str]:
@@ -427,7 +486,8 @@ class _KumoTabularWrapperBase(BaseEstimator):
         if self.size not in KUMO_TABULAR_SIZES:
             raise ValueError(f"Unknown Kumo-Tabular size {self.size!r}; expected one of {KUMO_TABULAR_SIZES}")
 
-        X = self._as_frame(X)
+        X = self._limit_large_columns(self._as_frame(X))
+        self.feature_columns_ = list(X.columns)
         self.feature_stypes_ = _kumo_feature_stypes(X)
         # Loaded per instance: the fitted context cache lives on the model object.
         self.model_ = sdm.models.KumoTabular(task=self._task_type, size=self.size, device=self.device)
@@ -445,9 +505,52 @@ class _KumoTabularWrapperBase(BaseEstimator):
         )
         return self
 
-    def _predict_table(self, X: Union[pd.DataFrame, np.ndarray]):
+    def _limit_large_columns(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """Keep whole hops from hop 0 up, subsampling only the hop past the column budget."""
+        if self.size != "large":
+            return frame
+        cap = kumo_large_max_columns(len(frame))
+        if frame.shape[1] <= cap:
+            return frame
+        kept_names = select_kumo_large_columns(list(frame.columns), cap, self.random_state)
+        logger.info(
+            f"Kumo large context={len(frame)} columns={frame.shape[1]} -> {len(kept_names)}"
+        )
+        return frame.loc[:, kept_names]
+
+    def _release_predict_cache(self):
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:  # pragma: no cover
+            pass
+
+    def _predict_batch_rows(self) -> int:
+        """Query rows per predict call. Large stays at the batch its column caps assume."""
+        if self.size == "large":
+            return KUMO_LARGE_PREDICT_ROWS
+        return KUMO_PREDICT_ROWS
+
+    def _predict_numerical_batches(self, X: Union[pd.DataFrame, np.ndarray], to_numpy):
+        """Run ``model_.predict`` on at most one query batch at a time."""
         check_is_fitted(self, ["model_"])
-        return self.model_.predict(self._table(self._as_frame(X)))
+        frame = self._as_frame(X)
+        kept = getattr(self, "feature_columns_", None)
+        if kept is not None:
+            frame = frame.loc[:, list(kept)]
+        parts = []
+        columns = None
+        batch_rows = self._predict_batch_rows()
+        for start in range(0, len(frame), batch_rows):
+            out = self.model_.predict(self._table(frame.iloc[start:start + batch_rows]))
+            if columns is None:
+                columns = list(out.columns["numerical"])
+            parts.append(to_numpy(out))
+            del out
+            self._release_predict_cache()
+        return parts, columns
 
 
 class KumoTabularWrapperClassifier(_KumoTabularWrapperBase, ClassifierMixin):
@@ -456,7 +559,11 @@ class KumoTabularWrapperClassifier(_KumoTabularWrapperBase, ClassifierMixin):
     ``size`` selects ``"small"`` (~28M params), ``"medium"`` (~62M, default) or
     ``"large"`` (~215M). Weights download from ``nvidia/Kumo-Tabular`` on first use.
     ``fit`` caches the encoded context, so repeated ``predict_proba`` calls only
-    process the query rows. Any number of classes is handled natively (ECOC), so
+    process the query rows: 5000 at a time for small and medium, 1024 at a time
+    for large. Kumo large keeps at most
+    1,330 / 470 / 440 columns when the context has at most 100k / 200k / 300k
+    rows, taking whole hops from hop 0 upward and subsampling only the hop
+    that crosses the cap. Any number of classes is handled natively (ECOC), so
     RDBLearn does not apply its base-10-hierarchical decomposition.
     """
 
@@ -472,10 +579,14 @@ class KumoTabularWrapperClassifier(_KumoTabularWrapperBase, ClassifierMixin):
         return self._fit_context(X, pd.DataFrame({"target": codes.astype(np.int64)}), "categorical")
 
     def predict_proba(self, X: Union[pd.DataFrame, np.ndarray]) -> np.ndarray:
-        out = self._predict_table(X)
-        values = out.numerical.float().cpu().numpy()
+        parts, columns = self._predict_numerical_batches(
+            X, lambda out: out.numerical.float().cpu().numpy()
+        )
+        if not parts:
+            return np.zeros((0, len(self.classes_)), dtype=np.float64)
+        values = np.concatenate(parts, axis=0)
         # Output columns are named by class code; order them to match classes_.
-        codes = [int(c) for c in out.columns["numerical"]]
+        codes = [int(c) for c in columns]
         proba = np.zeros((values.shape[0], len(self.classes_)), dtype=np.float64)
         proba[:, codes] = values
         return proba
@@ -520,7 +631,12 @@ class KumoTabularWrapperRegressor(_KumoTabularWrapperBase, RegressorMixin):
 
     def predict_quantiles(self, X: Union[pd.DataFrame, np.ndarray]) -> np.ndarray:
         """All 999 predicted quantiles, shape (n_samples, 999), levels 0.001 .. 0.999."""
-        return self._predict_table(X).numerical.double().cpu().numpy()
+        parts, _ = self._predict_numerical_batches(
+            X, lambda out: out.numerical.double().cpu().numpy()
+        )
+        if not parts:
+            return np.zeros((0, 999), dtype=np.float64)
+        return np.concatenate(parts, axis=0)
 
     def predict(self, X: Union[pd.DataFrame, np.ndarray], output_type: Optional[str] = None) -> np.ndarray:
         """Point prediction: ``output_type`` (default ``self.output_type``) is ``"median"`` or ``"mean"``."""

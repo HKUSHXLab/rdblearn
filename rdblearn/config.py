@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional, Union, Dict, Any, List
+from typing import Literal, Optional, Union, Dict, Any, List
 from dataclasses import dataclass, field
 from fastdfs import DFSConfig
 
@@ -44,6 +44,20 @@ class RDBLearnConfig(BaseModel):
 
     # Label-encode schema category columns (and object/category task columns) to float before DFS.
     encode_categorical_as_float: bool = False
+
+    # One-to-one text is a text column on the entity a unique task key points at.
+    # ``raw`` puts the original strings on the flattened table after planning.
+    # ``integer`` label-encodes that text and exposes the codes as a numeric direct feature.
+    # ``drop`` removes every text column before planning.
+    # One-to-many text is dropped in every mode.
+    one_to_one_text: Literal["drop", "integer", "raw"] = "raw"
+
+    # How raw one-to-one strings are handed to the foundation model.
+    # ``tfidf_svd`` replaces each string column with 30 floats: character n-gram
+    # TF-IDF reduced by truncated SVD, so TabPFN and Kumo both see numbers.
+    # ``none`` leaves the strings on the flattened table and out of the model matrix.
+    # Integer codes are already floats and are not embedded again.
+    flattened_text_embedding: Literal["none", "tfidf_svd"] = "tfidf_svd"
 
     class Config:
         arbitrary_types_allowed = True
