@@ -28,7 +28,8 @@ parser.add_argument("--hops", type=int, nargs="+", default=[2, 3, 4])
 parser.add_argument("--context-sizes", type=int, nargs="+", default=[100_000, 200_000, 300_000])
 parser.add_argument("--models", nargs="+", default=["tabpfn-v3.5", "kumo-tabular-medium"])
 parser.add_argument("--device", default="cuda")
-parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--context-sampling-method", choices=["recency", "uniform"], default="recency")
+parser.add_argument("--seed", type=int, default=0, help="Seeds uniform context sampling.")
 args = parser.parse_args()
 
 logger.enable("rdblearn")
@@ -65,6 +66,7 @@ pipeline = StandardPipeline(
     metric="roc_auc" if kind == "classification" else "mae",
     model_params={"device": args.device},
     progress_path=progress_path,
+    context_sampling_method=args.context_sampling_method,
 )
 pipeline.fit(
     task.train_df, task.val_df, md.target_col,

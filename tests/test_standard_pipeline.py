@@ -20,6 +20,7 @@ from rdblearn.pipeline import (
     _hops_with_new_features,
     most_recent_train_rows,
     planned_dfs_columns,
+    recent_context_positions,
 )
 
 try:
@@ -472,6 +473,76 @@ class TestStandardPipeline(unittest.TestCase):
         self.assertTrue((history.iloc[len(train):]["cutoff"] == pd.Timestamp("2023-09-01")).all())
         self.assertEqual(len(recent), 80)
 
+    def test_recent_context_is_the_newest_tail_reversed(self):
+        frame = pd.DataFrame({
+            "id": [1, 2, 3, 4, 5],
+            "ts": pd.to_datetime(["2020-01-02", None, "2020-01-04", "2020-01-01", "2020-01-03"]),
+        })
+        self.assertEqual(list(frame.iloc[recent_context_positions(frame, "ts", 2)]["id"]), [3, 5])
+        kept = most_recent_train_rows(frame, "ts", 2)
+        self.assertEqual(
+            list(frame.iloc[recent_context_positions(frame, "ts", 2)]["id"]),
+            list(kept["id"])[::-1],
+        )
+        self.assertEqual(list(frame.iloc[recent_context_positions(frame, None, 2)]["id"]), [5, 4])
+        self.assertEqual(list(frame.iloc[recent_context_positions(frame, "ts", 5)]["id"]), [3, 5, 1, 4, 2])
+        tied = pd.DataFrame({"id": ["a", "b", "c"], "ts": pd.to_datetime(["2020-01-01", "2020-01-02", "2020-01-02"])})
+        self.assertEqual(list(tied.iloc[recent_context_positions(tied, "ts", 2)]["id"]), ["c", "b"])
+
+    def test_recency_context_trains_on_the_newest_rows(self):
+        rdb, train, val, _ = make_relational_data()
+        train = train.copy()
+        train["label"] = np.arange(len(train))
+        seen = []
+
+        class RecordingRegressor(BaseEstimator, RegressorMixin):
+            def fit(self, X, y):
+                seen.append(np.asarray(y).tolist())
+                return self
+
+            def predict(self, X):
+                return np.zeros(len(X))
+
+        pipe = StandardPipeline(
+            "regression",
+            hops=(2,),
+            context_sizes=(5,),
+            models={"rec": lambda: RecordingRegressor()},
+            max_train_rows=None,
+        )
+        pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+        self.assertEqual(pipe.context_sampling_method, "recency")
+        self.assertEqual(seen[0], [159, 158, 157, 156, 155])
+
+    def test_uniform_context_draws_rows(self):
+        rdb, train, val, _ = make_relational_data()
+        train = train.copy()
+        train["label"] = np.arange(len(train))
+        seen = []
+
+        class RecordingRegressor(BaseEstimator, RegressorMixin):
+            def fit(self, X, y):
+                seen.append(np.asarray(y).tolist())
+                return self
+
+            def predict(self, X):
+                return np.zeros(len(X))
+
+        np.random.seed(0)
+        pipe = StandardPipeline(
+            "regression",
+            hops=(2,),
+            context_sizes=(5,),
+            models={"uni": lambda: RecordingRegressor()},
+            context_sampling_method="uniform",
+            max_train_rows=None,
+        )
+        pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
+        self.assertEqual(len(seen[0]), 5)
+        self.assertNotEqual(seen[0], [159, 158, 157, 156, 155])
+        with self.assertRaises(ValueError):
+            StandardPipeline("classification", context_sampling_method="latest")
+
     def test_duplicate_hop_and_context_are_skipped(self):
         hops, skipped_hops = _hops_with_new_features(
             [2, 3, 4],
@@ -502,7 +573,7 @@ class TestStandardPipeline(unittest.TestCase):
         with patch("rdblearn.pipeline.planned_dfs_columns", return_value=[]):
             pipe.fit(train, val, "label", rdb, {"user_id": "users.user_id"}, "cutoff")
 
-        self.assertEqual(list(pipe.results_["hop"]), [2])
+        self.assertEqual(list(pipe.results_["hop"]), [2, 2])
         self.assertEqual(list(pipe.results_["context_size"]), [5, len(train)])
         self.assertEqual(seen[:2], [5, len(train)])
 

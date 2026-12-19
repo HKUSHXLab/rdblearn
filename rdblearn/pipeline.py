@@ -4,7 +4,9 @@
    ``rf2sql`` on the training table plus the full validation set. A training
    table larger than ``max_train_rows`` is cut to its most recent rows before
    those rows are featurized. The target-history table keeps every training row.
-   Then downsample the training feature rows to ``max(context_sizes)``. Target-history
+   Then keep a context sample of the feature rows, ``max(context_sizes)`` of them.
+   ``recency`` keeps the latest rows, newest first, so each smaller context is a
+   prefix of that window. ``uniform`` draws the rows at random. Target-history
    augmentation and temporal-difference features are on. The fastdfs session
    belongs to that featurizer, not to a model.
 2. Sweep every (hop, context size, foundation model) triple on validation. A
@@ -19,7 +21,7 @@
    validation. One model is then fit on a sample capped at the winning context size.
 """
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Union
 
 import numpy as np
 import pandas as pd
@@ -137,6 +139,40 @@ def most_recent_train_rows(
     return pd.concat([missing.iloc[-(limit - len(present)):], present], ignore_index=True)
 
 
+def recent_context_positions(
+    frame: pd.DataFrame,
+    time_column: Optional[str],
+    n_keep: int,
+) -> np.ndarray:
+    """Positions of the latest ``n_keep`` rows, newest first.
+
+    The kept set matches :func:`most_recent_train_rows`: a stable ascending sort
+    on ``time_column``, then the tail. Missing times are older than every
+    recorded time and fill a shortfall only. The tail is reversed so a prefix
+    is the latest rows, and a shared cutoff keeps the same tie break as the
+    ascending tail. Without a time column the tail of ``frame`` is reversed.
+    """
+    n = len(frame)
+    n_keep = min(int(n_keep), n)
+    positions = np.arange(n)
+    if n_keep <= 0:
+        return positions[:0]
+    if time_column is None or time_column not in frame.columns:
+        return positions[-n_keep:][::-1]
+    missing = frame[time_column].isna().to_numpy()
+    present_pos = positions[~missing]
+    if len(present_pos) == 0:
+        return positions[-n_keep:][::-1]
+    present = pd.DataFrame({"pos": present_pos, "time": frame[time_column].to_numpy()[~missing]})
+    present_sorted = present.sort_values("time", kind="mergesort")["pos"].to_numpy()
+    if len(present_sorted) >= n_keep:
+        kept = present_sorted[-n_keep:]
+    else:
+        need = n_keep - len(present_sorted)
+        kept = np.concatenate([positions[missing][-need:], present_sorted])
+    return kept[::-1]
+
+
 class StandardPipeline:
     """Hop x foundation-model sweep on validation, then refit of the best pair on train + val.
 
@@ -145,8 +181,11 @@ class StandardPipeline:
         hops: HopKeeper hops to sweep. Planning runs once at ``max(hops)``.
         context_sizes: Training-context sizes to sweep, in rows. Features are
             computed once on the training table, then the feature rows are
-            downsampled to the largest size. Each smaller size uses a prefix of
-            that sample. A size larger than the training table uses every row.
+            downsampled to the largest size. ``context_sampling_method="recency"``
+            orders that sample newest first, so each smaller size is the latest
+            prefix. ``"uniform"`` draws the rows at random, and classification
+            keeps one row of each class before drawing the rest. A size larger
+            than the training table uses every row.
             The training rows that are featurized are first cut to the
             ``max_train_rows`` most recent rows; validation rows are left whole.
             Target history keeps every training row.
@@ -167,6 +206,8 @@ class StandardPipeline:
         max_train_rows: Most recent training rows to featurize. Rows older than
             that stay in the target-history table and are not flattened. ``None``
             featurizes every training row.
+        context_sampling_method: ``"recency"`` keeps the latest context rows.
+            ``"uniform"`` draws them at random.
 
     A candidate that runs out of memory is recorded with a NaN score and an ``error``
     in ``results_``; if the best candidate runs out of memory during the refit, the
@@ -189,6 +230,7 @@ class StandardPipeline:
         regression_output_type: Optional[str] = None,
         progress_path: Optional[str] = None,
         max_train_rows: Optional[int] = 1_000_000,
+        context_sampling_method: Literal["recency", "uniform"] = "recency",
     ):
         if task_type not in ("classification", "regression"):
             raise ValueError(f"task_type must be 'classification' or 'regression', got {task_type!r}")
@@ -214,6 +256,11 @@ class StandardPipeline:
             if max_train_rows <= 0:
                 raise ValueError(f"max_train_rows must be positive, got {max_train_rows}")
         self.max_train_rows = max_train_rows
+        if context_sampling_method not in ("recency", "uniform"):
+            raise ValueError(
+                f"context_sampling_method must be 'recency' or 'uniform', got {context_sampling_method!r}"
+            )
+        self.context_sampling_method = context_sampling_method
 
     # ------------------------------------------------------------------ helpers
 
@@ -313,7 +360,24 @@ class StandardPipeline:
 
         features = features.reset_index(drop=True)
         y = pd.Series(np.asarray(y), name=getattr(y, "name", target_col)).reset_index(drop=True)
-        if len(features) > n_keep:
+        if self.context_sampling_method == "recency":
+            if len(features) != len(frame) or len(y) != len(features):
+                raise RuntimeError(
+                    f"Recent context expected one feature row per target row, "
+                    f"got frame={len(frame)} features={len(features)} labels={len(y)}"
+                )
+            positions = recent_context_positions(frame, cutoff_time_column, n_keep)
+            features = features.iloc[positions].reset_index(drop=True)
+            y = y.iloc[positions].reset_index(drop=True)
+            by = (
+                cutoff_time_column
+                if cutoff_time_column is not None and cutoff_time_column in frame.columns
+                else "row order"
+            )
+            logger.info(
+                f"Recent context: kept {len(positions)} of {len(frame)} rows by {by}, newest first."
+            )
+        elif len(features) > n_keep:
             label_col = target_col if target_col not in features.columns else "__rdbl_sample_target"
             sampled = RDBFeaturizer._downsample(
                 features.assign(**{label_col: np.asarray(y)}),
